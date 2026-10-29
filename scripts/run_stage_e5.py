@@ -36,7 +36,7 @@ ROOT = base.ROOT
 E4_RUN = ROOT / 'results/stage_e4/e4-20261029-final'
 DEFAULT_CONFIGS = {'quick40': ['E5_FrozenE4', 'E5_OutputFirstOnly', 'E5_Full'], 'regression26': ['E5_FrozenE4', 'E5_Full'], 'full400': ['E5_FrozenE4', 'E5_Full']}
 ALL_CONFIGS = ['E5_FrozenE4', 'E5_OutputFirstOnly', 'E5_BindingOnly', 'E5_Full', 'E5_NoMinimalLift', 'E5_ConstantFirstOff', 'E5_NoInputPrecheck', 'E5_EfficientOldBaseline']
-# Audit judgement (docs/LATIS_STAGE_E5_AUDIT.md §6 and the report): is the human-readable oracle program
+# Audit judgement (docs/audit/LATIS_STAGE_E5_AUDIT.md §6 and the report): is the human-readable oracle program
 # expressible in the bounded E5 grammar? Manual column; everything else in the targeted table is measured.
 TARGETED = {
     '543a7ed5': 'yes (Map): KeepSource; ShellAround 1 colour 3; FillInterior colour 4 over InputObjects@UniformBorderColor; the audit predicted a shell overlap, refuted by the run (no two shells share a pixel on the training pairs)',

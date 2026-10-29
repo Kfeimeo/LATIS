@@ -1,6 +1,6 @@
 # LATIS Stage E5 实测报告：Output-first Binding 与一层 Map
 
-运行：`results/stage_e5/e5-20261029-final`（冻结二进制 `19b76f5afc34e50c…`，GHC 9.10.3，Windows 11，4 workers；数据与 E3.1/E4 相同，`combined_sha256_of_task_hashes` `92d2c4df…`；Quick40 清单 hash `a9f7e765…` 与 E4 相同）。设计见 [docs/LATIS_STAGE_E5.md](../../docs/LATIS_STAGE_E5.md)，审计见 [docs/LATIS_STAGE_E5_AUDIT.md](../../docs/LATIS_STAGE_E5_AUDIT.md)。第一次完整运行 `e5-20261029-main` 发现 `Mod2` 候选只对其参数而不对奇偶值做帧检查（2dc579da 的 x Hole 被绑定到 `SmallestObject.X mod 2`），修正后重跑为 `-final`；两次运行的其它结论一致，本报告只引用 `-final`。
+运行：`results/stage_e5/e5-20261029-final`（冻结二进制 `19b76f5afc34e50c…`，GHC 9.10.3，Windows 11，4 workers；数据与 E3.1/E4 相同，`combined_sha256_of_task_hashes` `92d2c4df…`；Quick40 清单 hash `a9f7e765…` 与 E4 相同）。设计见 [docs/LATIS_STAGE_E5.md](../../docs/LATIS_STAGE_E5.md)，审计见 [docs/audit/LATIS_STAGE_E5_AUDIT.md](../../docs/audit/LATIS_STAGE_E5_AUDIT.md)。第一次完整运行 `e5-20261029-main` 发现 `Mod2` 候选只对其参数而不对奇偶值做帧检查（2dc579da 的 x Hole 被绑定到 `SmallestObject.X mod 2`），修正后重跑为 `-final`；两次运行的其它结论一致，本报告只引用 `-final`。
 
 **本阶段不是 /400 结果**：默认只跑 Quick40（/40）、26 道旧解回归（/26）与机制矩阵；`full400 = not_run`。历史 26/400 来自 E3.1/E4 冻结运行，不是本阶段数据。
 

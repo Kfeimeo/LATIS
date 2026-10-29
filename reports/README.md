@@ -15,13 +15,13 @@
 | `stage_b/` | [LATIS_STAGE_B_REPORT.md](stage_b/LATIS_STAGE_B_REPORT.md) | `../docs/LATIS_STAGE_B.md` |
 | `stage_c/` | [LATIS_STAGE_C_REPORT.md](stage_c/LATIS_STAGE_C_REPORT.md)、[LATIS_STAGE_C_AUDIT_REPORT.md](stage_c/LATIS_STAGE_C_AUDIT_REPORT.md) | `../docs/LATIS_STAGE_C.md` |
 | `stage_d/` | [LATIS_STAGE_D_REPORT.md](stage_d/LATIS_STAGE_D_REPORT.md) | `../docs/LATIS_STAGE_D.md` |
-| `stage_d_plus/` | [LATIS_STAGE_D_PLUS_REPORT.md](stage_d_plus/LATIS_STAGE_D_PLUS_REPORT.md) | `../docs/LATIS_STAGE_D_PLUS.md`、`../docs/LATIS_STAGE_D_PLUS_AUDIT.md` |
+| `stage_d_plus/` | [LATIS_STAGE_D_PLUS_REPORT.md](stage_d_plus/LATIS_STAGE_D_PLUS_REPORT.md) | `../docs/LATIS_STAGE_D_PLUS.md`、`../docs/audit/LATIS_STAGE_D_PLUS_AUDIT.md` |
 | `content_first/` | [LATIS_CONTENT_FIRST_REPORT.md](content_first/LATIS_CONTENT_FIRST_REPORT.md) | `../docs/LATIS_CONTENT_FIRST_OUTPUTSPEC.md` |
-| `single_io_debugger/` | [LATIS_SINGLE_IO_DEBUGGER_REPORT.md](single_io_debugger/LATIS_SINGLE_IO_DEBUGGER_REPORT.md) | `../docs/LATIS_SINGLE_IO_DEBUGGER.md`、`../docs/LATIS_SINGLE_IO_DEBUGGER_AUDIT.md` |
-| `stage_e0_e1/` | [LATIS_STAGE_E0_E1_REPORT.md](stage_e0_e1/LATIS_STAGE_E0_E1_REPORT.md) | `../docs/LATIS_STAGE_E0_E1.md`、`../docs/LATIS_STAGE_E0_E1_AUDIT.md` |
-| `stage_e2_e3/` | [LATIS_STAGE_E2_E3_REPORT.md](stage_e2_e3/LATIS_STAGE_E2_E3_REPORT.md) | `../docs/LATIS_STAGE_E2_E3.md`、`../docs/LATIS_STAGE_E2_E3_AUDIT.md` |
-| `stage_e31/` | [LATIS_STAGE_E31_REPORT.md](stage_e31/LATIS_STAGE_E31_REPORT.md) | `../docs/LATIS_STAGE_E31.md`、`../docs/LATIS_STAGE_E31_AUDIT.md` |
-| `stage_e4/` | [LATIS_STAGE_E4_REPORT.md](stage_e4/LATIS_STAGE_E4_REPORT.md) | `../docs/LATIS_STAGE_E4.md`、`../docs/LATIS_STAGE_E4_AUDIT.md` |
-| `stage_e5/` | [LATIS_STAGE_E5_REPORT.md](stage_e5/LATIS_STAGE_E5_REPORT.md) | `../docs/LATIS_STAGE_E5.md`、`../docs/LATIS_STAGE_E5_AUDIT.md` |
+| `single_io_debugger/` | [LATIS_SINGLE_IO_DEBUGGER_REPORT.md](single_io_debugger/LATIS_SINGLE_IO_DEBUGGER_REPORT.md) | `../docs/LATIS_SINGLE_IO_DEBUGGER.md`、`../docs/audit/LATIS_SINGLE_IO_DEBUGGER_AUDIT.md` |
+| `stage_e0_e1/` | [LATIS_STAGE_E0_E1_REPORT.md](stage_e0_e1/LATIS_STAGE_E0_E1_REPORT.md) | `../docs/LATIS_STAGE_E0_E1.md`、`../docs/audit/LATIS_STAGE_E0_E1_AUDIT.md` |
+| `stage_e2_e3/` | [LATIS_STAGE_E2_E3_REPORT.md](stage_e2_e3/LATIS_STAGE_E2_E3_REPORT.md) | `../docs/LATIS_STAGE_E2_E3.md`、`../docs/audit/LATIS_STAGE_E2_E3_AUDIT.md` |
+| `stage_e31/` | [LATIS_STAGE_E31_REPORT.md](stage_e31/LATIS_STAGE_E31_REPORT.md) | `../docs/LATIS_STAGE_E31.md`、`../docs/audit/LATIS_STAGE_E31_AUDIT.md` |
+| `stage_e4/` | [LATIS_STAGE_E4_REPORT.md](stage_e4/LATIS_STAGE_E4_REPORT.md) | `../docs/LATIS_STAGE_E4.md`、`../docs/audit/LATIS_STAGE_E4_AUDIT.md` |
+| `stage_e5/` | [LATIS_STAGE_E5_REPORT.md](stage_e5/LATIS_STAGE_E5_REPORT.md) | `../docs/LATIS_STAGE_E5.md`、`../docs/audit/LATIS_STAGE_E5_AUDIT.md` |
 
 生成报告表格的脚本（`scripts/report_*.py`、`scripts/make_*_report.py`）输出到对应目录。

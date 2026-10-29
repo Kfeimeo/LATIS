@@ -1,6 +1,6 @@
 # Stage D+ 使用与语义不变量
 
-实施前限额审计见 LATIS_STAGE_D_PLUS_AUDIT.md。新诊断默认关闭（StageD.sdDiagnostics=False），通过同一 `stage-d-*` 接口选择 D0_Frozen / D0_Off / Budget4x / Compose3 / Param3 / Combined3_4x / Extended4_8x。
+实施前限额审计见 audit/LATIS_STAGE_D_PLUS_AUDIT.md。新诊断默认关闭（StageD.sdDiagnostics=False），通过同一 `stage-d-*` 接口选择 D0_Frozen / D0_Off / Budget4x / Compose3 / Param3 / Combined3_4x / Extended4_8x。
 
 |配置|Pipeline槽上限|D逆约束TypedHole的AST深度|性能预算倍率|范围|
 |---|---:|---:|---:|---|

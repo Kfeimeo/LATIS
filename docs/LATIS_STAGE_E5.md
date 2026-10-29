@@ -1,6 +1,6 @@
 # LATIS Stage E5：Output-first Binding 与一层 Map（把 E4 骨架绑定到输入）
 
-本轮对应 `../prompts/LATIS_STAGE_E5_OUTPUT_FIRST_BINDING_MAP_PROMPT.md`。实施前审计见 [LATIS_STAGE_E5_AUDIT.md](LATIS_STAGE_E5_AUDIT.md)，实测见 [LATIS_STAGE_E5_REPORT.md](../reports/stage_e5/LATIS_STAGE_E5_REPORT.md)。E4 给出共享骨架 `Q` 和每个训练输出的参数 `θ_j^O`（`Render(Q, θ_j^O) = O_j`）。E5 为 `Q` 的**每个独立 Hole** `h` 合成一个只读输入的类型化表达式 `f_h : InputGrid → Either Error value`，要求 `f_h(I_j) = θ_j^O(h)` 对全部训练 case 成立，并冻结 `BoundOutputProgram { Q, f }`；`runBoundOutputProgram :: BoundOutputProgram -> Grid -> Either String Grid` **只有一个输入网格参数**，程序本体不含任何观测值、case 索引或训练网格。E5-B 为 E4 无法表示的"可变数量集合"输出提供一层 `Map/Filter` 构造。
+本轮对应 `../prompts/LATIS_STAGE_E5_OUTPUT_FIRST_BINDING_MAP_PROMPT.md`。实施前审计见 [audit/LATIS_STAGE_E5_AUDIT.md](audit/LATIS_STAGE_E5_AUDIT.md)，实测见 [LATIS_STAGE_E5_REPORT.md](../reports/stage_e5/LATIS_STAGE_E5_REPORT.md)。E4 给出共享骨架 `Q` 和每个训练输出的参数 `θ_j^O`（`Render(Q, θ_j^O) = O_j`）。E5 为 `Q` 的**每个独立 Hole** `h` 合成一个只读输入的类型化表达式 `f_h : InputGrid → Either Error value`，要求 `f_h(I_j) = θ_j^O(h)` 对全部训练 case 成立，并冻结 `BoundOutputProgram { Q, f }`；`runBoundOutputProgram :: BoundOutputProgram -> Grid -> Either String Grid` **只有一个输入网格参数**，程序本体不含任何观测值、case 索引或训练网格。E5-B 为 E4 无法表示的"可变数量集合"输出提供一层 `Map/Filter` 构造。
 
 ## 1. 输入侧上下文（`Synthesis.Collection.Output.InputCtx`）
 

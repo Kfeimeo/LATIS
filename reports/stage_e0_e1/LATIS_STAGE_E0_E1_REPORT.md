@@ -1,6 +1,6 @@
 # LATIS Stage E0–E1 报告：机制矩阵、ARC 消融、三题 Oracle 可达性
 
-run_id `e01-20261027-main`，目录 `results/stage_e01/e01-20261027-main/`（solver.exe 与源码快照哈希见 `code_version.json`；数据 manifest 与 `results/content_first/cf-20261026-main` 相同：官方 ARC-AGI-1 training 400 题 train-only 副本，test 对从不进入求解器）。设计见 [LATIS_STAGE_E0_E1.md](../../docs/LATIS_STAGE_E0_E1.md)，审计见 [LATIS_STAGE_E0_E1_AUDIT.md](../../docs/LATIS_STAGE_E0_E1_AUDIT.md)。表中数字由 `scripts/report_stage_e01.py` 从原始记录重算（`report_digest.md/json`）。
+run_id `e01-20261027-main`，目录 `results/stage_e01/e01-20261027-main/`（solver.exe 与源码快照哈希见 `code_version.json`；数据 manifest 与 `results/content_first/cf-20261026-main` 相同：官方 ARC-AGI-1 training 400 题 train-only 副本，test 对从不进入求解器）。设计见 [LATIS_STAGE_E0_E1.md](../../docs/LATIS_STAGE_E0_E1.md)，审计见 [LATIS_STAGE_E0_E1_AUDIT.md](../../docs/audit/LATIS_STAGE_E0_E1_AUDIT.md)。表中数字由 `scripts/report_stage_e01.py` 从原始记录重算（`report_digest.md/json`）。
 
 ## 1. 验证套件（`validation/`，退出码均为 0）
 

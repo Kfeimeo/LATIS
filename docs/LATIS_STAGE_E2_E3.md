@@ -1,6 +1,6 @@
 # LATIS Stage E2–E3：Shape-MDL、Scene 重构、Object 诱导的 Region 分区树与 Region-first 广度搜索
 
-审计见 [LATIS_STAGE_E2_E3_AUDIT.md](LATIS_STAGE_E2_E3_AUDIT.md)，实测见 [LATIS_STAGE_E2_E3_REPORT.md](../reports/stage_e2_e3/LATIS_STAGE_E2_E3_REPORT.md)。模块：`src/Synthesis/Collection/Region/{ShapeMDL,Scene,Partition,Program,Search}.hs`、`src/ARC/RegionMechanism.hs`、`test/RegionMain.hs`。
+审计见 [audit/LATIS_STAGE_E2_E3_AUDIT.md](audit/LATIS_STAGE_E2_E3_AUDIT.md)，实测见 [LATIS_STAGE_E2_E3_REPORT.md](../reports/stage_e2_e3/LATIS_STAGE_E2_E3_REPORT.md)。模块：`src/Synthesis/Collection/Region/{ShapeMDL,Scene,Partition,Program,Search}.hs`、`src/ARC/RegionMechanism.hs`、`test/RegionMain.hs`。
 
 ## 1. 四个概念的类型化区分
 
