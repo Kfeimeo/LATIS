@@ -227,7 +227,7 @@ runMechanismR out names=do
                  ,("failure",jsonString (failure f)),("failure_stage",jsonString (failureStage (failure f))),("seconds",show secs)
                  ,("search_work",show (metric "search_work" g)),("first_solution_work",show (metric "first_solution_work" g))
                  ,("program",maybe "null" (jsonString . show) (program f)),("region_program",maybe "null" (jsonString . programText) (program f >>= progRegion))
-                 ,("program_kind",jsonString (case program f of Nothing->"none"; Just p->if progRegion p/=Nothing then "region_program" else if progContentFirst p/=Nothing then "content_first" else "legacy"))
+                 ,("program_kind",jsonString (case program f of Nothing->"none"; Just p->if progBound p/=Nothing then "bound_output" else if progRegion p/=Nothing then "region_program" else if progContentFirst p/=Nothing then "content_first" else "legacy"))
                  ,("region_metrics",objectJSON [(k,show (metric k g)) | k<-regionMetricNames])
                  ,("region_search",regionJSONOf (training task) g (program f))
                  ,("positive_control",boolJSON (name `elem` familyExpectationR (irFamily ins))),("negative_control",boolJSON (name `elem` familyNegativeR (irFamily ins)))]

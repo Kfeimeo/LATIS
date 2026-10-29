@@ -179,7 +179,9 @@ attempt cfg outputs cands=
           else
             let best=minimum [cbTotal (skCost sk) | (sk,_)<-built]
                 winners=[sk | (sk,_)<-built, cbTotal (skCost sk)==best]
-                distinct=nubOn (canonicalScene . skScene) winners
+                -- tied role assignments with different observed columns are kept as alternatives (Stage E5 binds them in turn);
+                -- the first (best) skeleton is unchanged
+                distinct=nubOn (\sk->(canonicalScene (skScene sk),skBindings sk)) winners
                 others=sortOn (cbTotal . skCost) (nubOn (canonicalScene . skScene) [sk | (sk,_)<-built, cbTotal (skCost sk)/=best])
                 amb=length winners
                 sks=[sk {skAmbiguity=amb, skCost=(skCost sk) {cbMatching=max 0 (amb-1), cbTotal=cbTotal (skCost sk)+max 0 (amb-1)}} | sk<-distinct]++others

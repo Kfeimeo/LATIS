@@ -131,3 +131,8 @@ python -I scripts/trace_io.py oracle-replay --record results/trace_io/examples/a
 - 新卡片"Shape MDL：缓存与证明状态"：`shape_basis`（`not_computed | mdl_eager | mdl_cached`）、对象引用数、distinct masks / static hits、键的定义与生命周期、`ProvenOptimalInUniverse / BoundedBest / NotComputed` 计数、平移共享说明。Scene 对象表的 `c_ast`/`c_rect` 未计算时显示 `null`，并多出 `c_rect status` 列（`proven_minimal | bounded: … | NotComputed`）。`--trace-level full` 下对关闭 MDL 的配置强制记录 Shape（`run_status.json.mdl_record_forced_on=true`，只影响记录，不影响排序）。
 - 新卡片"Goal 恢复进度"：每个 goal 的 cursor/total 进度条、used + prechecked + pruned、valid candidates、deferred → resumed、状态。Goal 账本表新增 prechecked / pruned / valid 列（E3 记录在广度模式下 `used`/`fits` 恒为 0 的记录缺陷已修正）。
 - 自检（`#selftest`）新增 `region_cards`：渲染出的预检查证据行数、被跳过候选行数、goal 进度行数（计数渲染元素，不匹配字符串）。预检查与缓存不逐候选发事件（见 `not_instrumented`）：被跳过的候选没有 `evaluated` 事件，只在记录中。
+
+## 附：Stage E4 / E5 输出骨架与 Output-first Binding 观测（2026-10-29 新增）
+
+- "输出骨架"页（E4）：E4 sidecar 的状态、共享骨架 `Q`、类型化 Hole（逐 case 观测值、约束）、角色对齐、构造 Witness、备选骨架、每个输出的 Scene 候选、失败的视图分配。数据来自 `solver_record.output_skeleton`。自检 `e4_cards` 计数 Hole / 角色 / Witness 行。
+- "Output-first Binding"页（E5）：状态卡（E5 状态、程序种类 `bound_output_skeleton | input_object_map`、E4 骨架状态与骨架绑定状态、骨架尝试数与选用序号、候选生成 / 评估 / 预检跳过、冲突）；冻结的 `BoundOutputProgram` 文本（只读一个输入网格）；Hole 绑定表（type、帧、role、观测列、绑定表达式、备选、输入侧取值、评估 / 预检、status）；构造 Witness（`Render(Q, B(I_j)) == O_j` 逐 case）；MinimalLift 链（反例 case、旧字面量 → 新值、仍为字面量的槽、前缀渲染、Δcost）；E5-B Map 卡（状态、候选 / 渲染 / 首个拟合序号、预检丢弃的 (source, component)、失败分布、程序文本、每 case 的源对象数 / 构件数 / exact / order_invariant）。数据来自 `solver_record.output_binding`；`E5_FrozenE4` 没有这页的数据。自检新增 `e5_cards`（Hole 行、Witness 行、lift 行、Map Witness 行；计数渲染元素）。绑定候选评估不逐候选发事件（见 `not_instrumented`）。

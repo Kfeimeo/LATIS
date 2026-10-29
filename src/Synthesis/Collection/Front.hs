@@ -22,6 +22,7 @@ module Synthesis.Collection.Front
   , StageD(..), stageDOff, stageDFull
   , ContentFirst(..), contentFirstOff, contentFirstOn, ContentFirstPlan(..), CFRun(..)
   , RegionConfig(..), regionConfigOff, regionConfigOn, RegionProgram(..), RegionSearch(..), InduceConfig(..), InduceResult(..), induceOff
+  , BindConfig(..), bindOff, bindOn, BindResult(..), BoundOutputProgram, runBoundOutputProgram, boundProgramKind
   ) where
 
 import Latent.Grid
@@ -45,6 +46,8 @@ import Synthesis.Collection.Region.Program (RegionProgram(..), runRegionProgram,
 import Synthesis.Collection.Region.Search
 import Synthesis.Collection.Region.Partition (defaultPartitionBudget)
 import Synthesis.Collection.Output.Induce (InduceConfig(..), InduceResult(..), induceOff, induceOutputSkeleton, e4Metrics, e4MetricNames, statusText)
+import Synthesis.Collection.Output.Binding (BindConfig(..), bindOff, bindOn, BindResult(..), BindStatus(..), BoundOutputProgram, runBoundOutputProgram, boundProgramKind, boundProgramText, bindTask, e5Metrics, e5MetricNames, bindStatusText)
+import Synthesis.Collection.Output.MapConstruct (MapFit(..))
 import Debug.Trace (traceEvent)
 import qualified Synthesis.Collection.Diagnostics as DG
 import qualified Data.Map.Strict as M
@@ -88,7 +91,9 @@ data Graph = Graph
   -- Stage E2/E3 region search (at most one run per task); Nothing when the path never opened.
   , regionRun :: Maybe RegionSearch
   -- Stage E4 output-skeleton sidecar (joint induction over the training OUTPUTS only); never changes the program.
-  , outputSkeletonRun :: Maybe InduceResult } deriving (Eq,Show)
+  , outputSkeletonRun :: Maybe InduceResult
+  -- Stage E5 output-first binding (E4 skeleton bound to input-only expressions / one-layer Map); Nothing when the path never opened.
+  , outputBindingRun :: Maybe BindResult } deriving (Eq,Show)
 -- Stage C audit records: every training-exact object transformation (the
 -- selected one carries the relation witnesses) and the canonical Shape
 -- decomposition of every distinct object mask of the training scenes.
@@ -107,9 +112,9 @@ data Front = Front { program :: Maybe Program, graph :: Graph, failure :: String
 -- default; with it off the Size-first behaviour is exactly Stage D.
 data Config = Config { alignmentBudget :: Int, scalarBudget :: Int, synthesisDepth :: Int, synthesisCostBound :: Int, promotionThreshold :: Int
   , reusePolicy :: ReusePolicy, enumerationSeed :: Maybe Int, legacyConfig :: V4.Config, stageA :: StageA, stageB :: StageB, stageC :: StageC, stageD :: StageD
-  , contentFirst :: ContentFirst, regionSearch :: RegionConfig, outputSkeleton :: InduceConfig } deriving (Eq,Show)
+  , contentFirst :: ContentFirst, regionSearch :: RegionConfig, outputSkeleton :: InduceConfig, outputBinding :: BindConfig } deriving (Eq,Show)
 defaultConfig :: Config
-defaultConfig=Config 400 2000 2 5 4 ExclusiveReuse Nothing V4.defaultConfig stageAOff stageBOff stageCOff stageDOff contentFirstOff regionConfigOff induceOff
+defaultConfig=Config 400 2000 2 5 4 ExclusiveReuse Nothing V4.defaultConfig stageAOff stageBOff stageCOff stageDOff contentFirstOff regionConfigOff induceOff bindOff
 -- Candidate source of a slot: the v0.6.1 scalar grammar, the Stage B referent
 -- hierarchy (frozen per-axis snapshot, class lookup under a schedule) and the
 -- typed N-ary hole search; the latter two are unlocked only after the grammar
@@ -133,7 +138,7 @@ safePolicy SafeOnline _=True
 safePolicy ExclusiveReuseLegacy _=False
 safePolicy _ conf=reusePolicy conf==SafeReuse
 metricNames :: [String]
-metricNames=cfMetricNames++regionMetricNames++e4MetricNames++words "b_goal_queries b_goal_leaves_dropped b_goal_cache_hits b_goal_level1_hits b_goal_level2_builds c_relation_triggered c_relation_trigger_cardinality c_relation_trigger_fallback c_relation_candidates c_relation_tried c_relation_executions c_relation_fits c_relation_truncated c_relation_selected_cost c_relation_shape_used c_object_count_exact c_object_transform_exact c_shape_masks c_shape_decomposed c_shape_decomposed_truncated c_shape_unrepresentable c_shape_truncated c_shape_ast_total c_shape_ties c_shape_work c_diagonal_chains_accepted c_diagonal_chains_rejected c_view_pixels_merged c_size_object_features b_snapshots_built b_snapshot_work b_graph_nodes b_graph_classes b_graph_templates b_graph_closed_terms b_graph_truncations b_constant_only_dropped b_edges_confirmed b_edges_pending b_edges_not_supported b_type_edges b_closure_edges b_sccs b_layers b_substitutions_tried b_outside_universe b_edge_truncations b_vsa_nodes b_vsa_unions b_vsa_expanded b_vsa_expansion_mismatch b_sharing_avg_x100 b_sharing_max_x100 b_dag_evaluations b_reference_evaluations b_witness_full b_hierarchy_slots b_hierarchy_fits b_class_checks b_row_lookups b_flat_row_evaluations b_candidates_covered b_fitting_classes b_layer_exposed b_layer_searched b_layer_truncated b_slot_truncations b_global_truncations b_hierarchy_fallbacks b_hierarchy_solved_slots typed_hole_global_truncations size_rule_templates size_rule_evaluations size_rule_candidates size_rule_truncations size_rule_exact canvas_changes_entering_search typed_hole_slots_triggered typed_hole_templates typed_hole_evaluations typed_hole_fits typed_hole_constant_fits typed_hole_feature_fits typed_hole_truncations grid_realizations_attempted grid_realization_ok realization_render_errors realization_mismatches UntriggeredExpansionCount ConcreteCrossItemEdgeCount_high_level expanded_frozen_features alignment_attempts alignment_rejections equality_attempts rejected_size_comparisons unexplained_equalities alignment_lift_attempts alignment_lift_successes accepted_abstractions construction_triggers fallback_count semantic_classes representatives max_representatives_per_class counterfactual_contexts_generated counterfactual_contexts_rejected counterfactual_evaluations counterfactual_splits canonical_merges premature_collapses dropped_by_collapse intensional_candidates literal_candidates alignment_key_candidates synthesized_keys_accepted ordering_ties_rejected alignment_witnesses online_abstractions_proposed online_abstractions_accepted online_abstraction_reuses refinement_expansions_saved operator_applications refinement_expansions active_frontier_size visibility_size visibility_keys search_work alignment_failure_triggers posthoc_abstractions_accepted reuse_attempts reuse_hits call_attempts call_legality_checks call_legality_rejections deferred_candidates resumed_candidates resume_events resume_retries recovered_solutions reselected_after_completion exclusive_reuse_missed_candidates exclusive_reuse_missed_solutions diagnostic_operator_applications first_solution_work total_work_to_exhaustion completion_work alignment_candidates_remaining rank_reuse_witnesses_verified"
+metricNames=cfMetricNames++regionMetricNames++e4MetricNames++e5MetricNames++words "b_goal_queries b_goal_leaves_dropped b_goal_cache_hits b_goal_level1_hits b_goal_level2_builds c_relation_triggered c_relation_trigger_cardinality c_relation_trigger_fallback c_relation_candidates c_relation_tried c_relation_executions c_relation_fits c_relation_truncated c_relation_selected_cost c_relation_shape_used c_object_count_exact c_object_transform_exact c_shape_masks c_shape_decomposed c_shape_decomposed_truncated c_shape_unrepresentable c_shape_truncated c_shape_ast_total c_shape_ties c_shape_work c_diagonal_chains_accepted c_diagonal_chains_rejected c_view_pixels_merged c_size_object_features b_snapshots_built b_snapshot_work b_graph_nodes b_graph_classes b_graph_templates b_graph_closed_terms b_graph_truncations b_constant_only_dropped b_edges_confirmed b_edges_pending b_edges_not_supported b_type_edges b_closure_edges b_sccs b_layers b_substitutions_tried b_outside_universe b_edge_truncations b_vsa_nodes b_vsa_unions b_vsa_expanded b_vsa_expansion_mismatch b_sharing_avg_x100 b_sharing_max_x100 b_dag_evaluations b_reference_evaluations b_witness_full b_hierarchy_slots b_hierarchy_fits b_class_checks b_row_lookups b_flat_row_evaluations b_candidates_covered b_fitting_classes b_layer_exposed b_layer_searched b_layer_truncated b_slot_truncations b_global_truncations b_hierarchy_fallbacks b_hierarchy_solved_slots typed_hole_global_truncations size_rule_templates size_rule_evaluations size_rule_candidates size_rule_truncations size_rule_exact canvas_changes_entering_search typed_hole_slots_triggered typed_hole_templates typed_hole_evaluations typed_hole_fits typed_hole_constant_fits typed_hole_feature_fits typed_hole_truncations grid_realizations_attempted grid_realization_ok realization_render_errors realization_mismatches UntriggeredExpansionCount ConcreteCrossItemEdgeCount_high_level expanded_frozen_features alignment_attempts alignment_rejections equality_attempts rejected_size_comparisons unexplained_equalities alignment_lift_attempts alignment_lift_successes accepted_abstractions construction_triggers fallback_count semantic_classes representatives max_representatives_per_class counterfactual_contexts_generated counterfactual_contexts_rejected counterfactual_evaluations counterfactual_splits canonical_merges premature_collapses dropped_by_collapse intensional_candidates literal_candidates alignment_key_candidates synthesized_keys_accepted ordering_ties_rejected alignment_witnesses online_abstractions_proposed online_abstractions_accepted online_abstraction_reuses refinement_expansions_saved operator_applications refinement_expansions active_frontier_size visibility_size visibility_keys search_work alignment_failure_triggers posthoc_abstractions_accepted reuse_attempts reuse_hits call_attempts call_legality_checks call_legality_rejections deferred_candidates resumed_candidates resume_events resume_retries recovered_solutions reselected_after_completion exclusive_reuse_missed_candidates exclusive_reuse_missed_solutions diagnostic_operator_applications first_solution_work total_work_to_exhaustion completion_work alignment_candidates_remaining rank_reuse_witnesses_verified"
 
 -- Stage B leaf meta-information of the object-slot language. Previous leaves
 -- and set aggregates are partial (rank 0 / empty set); Ext Current is fixed
@@ -208,27 +213,31 @@ data Program = Program { progEncoder :: EncoderConfig, progExec :: Execution, pr
   , progLibrary :: Library, progDependent :: Bool, progPermutation :: Maybe Int, progSize :: Maybe SizeRule
   , progTransform :: Maybe ObjectTransform, progView :: Bool, progContentFirst :: Maybe ContentFirstPlan
   -- progRegion (Stage E2/E3): a whole-region program on a scene view; when present it alone produces the output grid.
-  , progRegion :: Maybe RegionProgram } deriving (Eq,Show)
+  , progRegion :: Maybe RegionProgram
+  -- progBound (Stage E5): an E4 output skeleton whose holes are bound to input-only expressions (or a one-layer Map over the
+  -- input objects); when present it alone produces the output grid from the single input grid.
+  , progBound :: Maybe BoundOutputProgram } deriving (Eq,Show)
 -- Realization order: encode the input, compute the output canvas from the size
 -- rule (input features and shared constants only), order the input objects,
 -- place every object by the sequence-local body, then render on the output
 -- canvas. Rendering rejects any cell outside the canvas (no clipping); the
 -- background is the encoder background; later objects win on overlap.
 runProgram :: Program -> Grid -> Either String Grid
-runProgram p grid=case progRegion p of
-  Just rp->either (\e->Left ("region: "++e)) (Right . reOutput) (runRegionProgram defaultPartitionBudget rp grid)
-  Nothing->do
+runProgram p grid=case (progBound p,progRegion p) of
+  (Just bp,_)->either (\e->Left ("bound output: "++e)) Right (runBoundOutputProgram bp grid)
+  (Nothing,Just rp)->either (\e->Left ("region: "++e)) (Right . reOutput) (runRegionProgram defaultPartitionBudget rp grid)
+  (Nothing,Nothing)->do
     (scene,dims,es)<-runProgramObjects p grid
     render scene {O.canvas=dims,O.objects=map eoObject es}
 
 -- Evidence uses the same execution core; its independent pixel verifier does
 -- not trust the renderer's resulting grid or connected-component partition.
 runProgramEvidence :: Program -> Grid -> Either String ([EmittedObject],RenderWitness)
-runProgramEvidence p grid | progRegion p/=Nothing = do
+runProgramEvidence p grid | progRegion p/=Nothing || progBound p/=Nothing = do
   -- region programs produce a grid, not emitted objects: the witness is the grid itself (its objects re-encoded)
   g<-runProgram p grid
   let sc=encode (progEncoder p) g
-      es=[EmittedObject o [O.objectId o] "region program output (re-encoded)" | o<-O.objects sc]
+      es=[EmittedObject o [O.objectId o] (if progBound p/=Nothing then "bound output program (re-encoded)" else "region program output (re-encoded)") | o<-O.objects sc]
   rw<-renderWitness (dimensions g) (O.background sc) es
   if renderResult rw==g then Right (es,rw) else Left "region output re-encoding did not reproduce the grid"
 runProgramEvidence p grid=do
@@ -238,7 +247,7 @@ runProgramEvidence p grid=do
     else Left "render witness failed independent replay"
 
 runProgramObjects :: Program -> Grid -> Either String (O.Scene,Dimensions,[EmittedObject])
-runProgramObjects p@(Program enc _ _ _ _ perm _ _ view cfp _) grid=do
+runProgramObjects p@(Program enc _ _ _ _ perm _ _ view cfp _ _) grid=do
   let scene0=encode enc grid
       scene1=if view then let (os,_,_)=applyDiagonalView (O.objects scene0) in scene0 {O.objects=os} else scene0
       scene=scene1 {O.objects=permuteObjects perm (O.objects scene1)}
@@ -255,7 +264,7 @@ runProgramObjects p@(Program enc _ _ _ _ perm _ _ view cfp _) grid=do
 -- Size-first realization (semantics unchanged): the SizeRule canvas, then the
 -- object transformation or the sequence-local body.
 sizeFirstObjects :: Program -> O.Scene -> Either String (O.Scene,Dimensions,[EmittedObject])
-sizeFirstObjects (Program _ ex defs lib dep _ size tr _ _ _) scene=do
+sizeFirstObjects (Program _ ex defs lib dep _ size tr _ _ _ _) scene=do
   let objs=O.objects scene
       set=objectSet objs
       sourcesByPlaced=M.fromListWith (++) [(placedFromObject o,[O.objectId o]) | o<-objs]
@@ -332,7 +341,7 @@ currentWork :: Search Int
 currentWork=gets (\s->metric "operator_applications" (stGraph s)+length (refinements (stGraph s)))
 
 seedGraph :: [(O.Scene,O.Scene)] -> Graph
-seedGraph pairs=Graph fs [] [] (M.fromList [(k,0) | k<-metricNames]) [] [] [] [] [] [] [] [] [] [] [] [] [] [] Nothing Nothing
+seedGraph pairs=Graph fs [] [] (M.fromList [(k,0) | k<-metricNames]) [] [] [] [] [] [] [] [] [] [] [] [] [] [] Nothing Nothing Nothing
   where fs=[Feature (SetT ExistsPlacedT) (map (show . count . objectSet . O.objects . side) pairs) (show origin)
               ["Objects(Scene)","existential size-index packaging"] Nothing 0 Unmatched
            | (origin,side)<-[(InputSet,fst),(OutputSet,snd)]]
@@ -426,7 +435,7 @@ frontSearch mode conf examples
     tag c=("case"++show c++":")
     defaultWhy="alignment: no unique common ordering"
     axisOf name=if take 2 (reverse name)=="YA" then AY else AX
-    mkProgram ex defs lib=Program enc ex defs lib dep (enumerationSeed conf) sizeRule Nothing (scDiagonalView sc) Nothing Nothing
+    mkProgram ex defs lib=Program enc ex defs lib dep (enumerationSeed conf) sizeRule Nothing (scDiagonalView sc) Nothing Nothing Nothing
     emit fields=do
       w<-currentWork
       Search (\s->DG.diagnostic (sdDiagnostics (stageD conf))
@@ -454,13 +463,64 @@ frontSearch mode conf examples
       groundingTrace
       -- Size-first first (cheap, unchanged); its failure is recorded and no
       -- longer ends the task when the content-first path is enabled.
-      legacy<-case sized of
-        Left err->pure (Left err)
-        Right ()->sizeFirstPaths
-      cfResult<-contentFirstGate sized legacy
-      final<-regionGate cfResult
-      outputSkeletonSidecar final
-      pure final
+      -- Stage E5: output-first binding runs FIRST with its own bounded budget so
+      -- that its exposure does not depend on the old paths' wall clock; the
+      -- old paths keep their semantics and budgets (they merely start later).
+      e5First<-outputBindingGate
+      if bcOutputFirstOnly e5 && bcEnabled e5 then do
+          outputSkeletonSidecar e5First
+          pure (either (\e->Left ("output-first only: "++e)) Right e5First)
+        else do
+          legacy<-case sized of
+            Left err->pure (Left err)
+            Right ()->sizeFirstPaths
+          cfResult<-contentFirstGate sized legacy
+          oldFinal<-regionGate cfResult
+          -- an old train-exact program is preferred when both exist (the E5 program stays recorded as an alternative)
+          final<-case (oldFinal,e5First) of
+            (Right p,_)->pure (Right p)
+            (Left _,Right bp)->do traceMsg "old paths failed; the E5 bound output program is the solution"; inc "e5_selected_after_old_failure" 1; pure (Right bp)
+            (Left err,Left e5err)->pure (Left (err++(if bcEnabled e5 then "; e5: "++e5err else "")))
+          outputSkeletonSidecar final
+          pure final
+
+    -- Stage E5 output-first binding: induce the E4 skeleton once (the E4
+    -- sidecar reuses the record), bind every independent hole to an
+    -- input-only typed expression (E5-A), fall back to one-layer Map
+    -- constructions over the input objects (E5-B).  The resulting program
+    -- reads ONE input grid; the observed hole values were its fitting target only.
+    e5=outputBinding conf
+    outputBindingGate :: Search (Either String Program)
+    outputBindingGate
+      | not (bcEnabled e5) = pure (Left "output binding disabled")
+      | otherwise = do
+          emit [("scope",DG.jstr "OutputBinding"),("branch_id",DG.jstr "output_binding"),("parent_id",DG.jstr "task"),("event",DG.jstr "entered"),("trigger",DG.jstr (if bcOutputFirstOnly e5 then "output_first_only" else "output_first_before_old_paths"))]
+          startWork<-currentWork
+          let ir=induceOutputSkeleton e4 {icEnabled=True} (map snd examples)
+              structureWork=M.findWithDefault 0 "e4_structural_work" (irCounters ir)
+              res=bindTask e5 examples ir
+              work=brEvaluations res*length examples+brPrechecked res+maybe 0 mfRendered (brMap res)
+          mapM_ (uncurry inc) (e4Metrics ir)
+          onGraph (\g->g {outputSkeletonRun=Just ir})
+          mapM_ (uncurry inc) (e5Metrics structureWork res)
+          inc "operator_applications" work
+          onGraph (\g->g {outputBindingRun=Just res})
+          traceMsg ("output binding: "++bindStatusText (brStatus res)++"; "++brReason res)
+          emit [("scope",DG.jstr "OutputBinding"),("branch_id",DG.jstr "output_binding"),("parent_id",DG.jstr "task"),("event",DG.jstr "completed"),("status",DG.jstr (bindStatusText (brStatus res))),("prediction_ready",DG.jbool (brStatus res==InputProgramTrainExact))
+               ,("evaluated",show (brEvaluations res)),("prechecked_invalid",show (brPrechecked res)),("stop_reason",DG.jstr (if brStatus res==InputProgramTrainExact then "FoundFit" else if brTruncated res then "BudgetCut" else "NoFitYet"))
+               ,("exhaustiveness",DG.jstr (if brStatus res==InputProgramTrainExact then "Unknown" else if brTruncated res then "ProvenNotExhausted" else "ProvenExhausted")),("exhaustiveness_scope",DG.jstr "bounded typed input-expression grammar per hole of the bounded E4 skeletons, then the bounded one-layer Map grammar")]
+          case (brStatus res,brProgram res) of
+            (InputProgramTrainExact,Just bp)->do
+              let p=(mkProgram (Inline (Definition scanKey (Body (Lit 0,Lit 0) (Lit 0,Lit 0)) True)) M.empty M.empty) {progBound=Just bp,progSize=Nothing}
+              setMetric "first_solution_work" (startWork+work)
+              let nodes=[RNode (tag c++"bound-output-program") "BoundOutputProgram" [PConcept (boundProgramText bp)] ["kind:"++boundProgramKind bp] "realization" | c<-cases]
+              addNodes nodes
+              mapM_ (addResult . rnId) nodes
+              addFeature (Feature (ConceptT (SetT ExistsPlacedT)) (map (const "bound") cases) ("BoundOutputProgram: "++boundProgramText bp)
+                ["E4 output skeleton -> typed input-only bindings per hole (or one-layer Map over input objects) -> render","whole-grid exact on every training case"] (Just NeedConstruct) 0 Frozen)
+              traceMsg ("BoundOutputProgram selected: "++boundProgramText bp)
+              if all (\(x,y)->runProgram p x==Right y) examples then pure (Right p) else pure (Left "bound output program diverged on re-execution")
+            _->pure (Left (bindStatusText (brStatus res)++": "++brReason res))
 
     -- Stage E4 sidecar: joint induction of one construction skeleton over
     -- ALL training outputs. Read-only with respect to the solver: it runs

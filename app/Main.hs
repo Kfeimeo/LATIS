@@ -31,6 +31,7 @@ import qualified ARC.ContentFirstMechanism as CFM
 import qualified ARC.ContentFirstEvaluate as CFE
 import qualified ARC.RegionMechanism as RM
 import qualified ARC.OutputMechanism as OM
+import qualified ARC.BindingMechanism as BM
 import qualified ARC.GeometryMechanism as GM
 import qualified ARC.TraceIO as TIO
 import Control.Concurrent (getNumCapabilities)
@@ -233,6 +234,9 @@ main = do
     "region-mechanism-e31":rest -> do
       let names=if option "--config" "" rest=="" then CFE.configNamesE31 else splitOn ',' (option "--config" "" rest)
       RM.runMechanismR (option "--out" "results/stage_e31/mechanism" rest) names
+    "binding-mechanism":rest -> do
+      let names=if option "--config" "" rest=="" then ["E5_FrozenE4","E5_OutputFirstOnly","E5_BindingOnly","E5_Full","E5_NoMinimalLift","E5_ConstantFirstOff","E5_NoInputPrecheck"] else splitOn ',' (option "--config" "" rest)
+      BM.runMechanismB (option "--out" "results/stage_e5/mechanism" rest) names
     "content-first-mechanism":rest -> do
       let names=if option "--config" "" rest=="" then ["FrozenD","ContentFirstOnly","ContentFirstExploreAlternatives"] else splitOn ',' (option "--config" "" rest)
           regression=case option "--regression-ids" "" rest of ""->Nothing; f->Just (option "--arc-dir" "data/arc1-training" rest,f)

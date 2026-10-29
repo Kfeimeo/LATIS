@@ -5,10 +5,11 @@
 module ARC.ContentFirstEvaluate
   ( frozenD, contentFirstOnly, contentFirstExplore, namedConfigsCF, configByNameCF, configNamesCF
   , contentFirstJSON, finalClassification, programSceneCF, programSpecsCF, planFromProgram, crossCaseOf
-  , configNamesE01, namedConfigsE01, namedConfigsE23, configNamesE23, namedConfigsE31, configNamesE31, namedConfigsE4, configNamesE4, regionJSONOf, outputSkeletonJSONOf
+  , configNamesE01, namedConfigsE01, namedConfigsE23, configNamesE23, namedConfigsE31, configNamesE31, namedConfigsE4, configNamesE4, namedConfigsE5, configNamesE5, regionJSONOf, outputSkeletonJSONOf, outputBindingJSONOf
   ) where
 import Synthesis.Collection.Region.Search (regionSearchJSON)
 import Synthesis.Collection.Output.Induce (induceJSON)
+import Synthesis.Collection.Output.Binding (bindResultJSON)
 import Synthesis.Collection.Region.Program (programJSON, runRegionProgram, regionExecJSON, RegionExec(..))
 import Synthesis.Collection.Region.Partition (defaultPartitionBudget)
 import Synthesis.Collection.Geometry.Features (CaseBinding(..), CrossCaseWitness, crossCaseWitness, crossCaseJSON, GeometryWitness(..), RegionProvenance(..))
@@ -73,6 +74,13 @@ namedConfigsE4 :: [(String,Config)]
 namedConfigsE4=[(n,c) | n<-configNamesE4, Just c<-[configByNameD n]]
 configNamesE4 :: [String]
 configNamesE4=["E4_Off","E4_OutputSkeletonOnly","E4_NoCrossOutput","E4_PairwiseOnly","E4_NoMDLScore","E4_SingleExplanation","E4_NoStructuralSharing"]
+namedConfigsE5 :: [(String,Config)]
+namedConfigsE5=[(n,c) | n<-configNamesE5, Just c<-[configByNameD n]]
+configNamesE5 :: [String]
+configNamesE5=["E5_FrozenE4","E5_OutputFirstOnly","E5_BindingOnly","E5_Full","E5_NoMinimalLift","E5_ConstantFirstOff","E5_NoInputPrecheck","E5_EfficientOldBaseline"]
+-- Stage E5 output-binding record of one run (null when the path never opened).
+outputBindingJSONOf :: Graph -> String
+outputBindingJSONOf g=jmaybe bindResultJSON (outputBindingRun g)
 configNamesE31 :: [String]
 configNamesE31=["FrozenE01","E31_PatchedBaseline","E31_PrecheckOnly","E31_LazyMDLOnly","E31_Full","E31_FullNoMDL","E31_FullNoSafePrune","E31_FullSelectorPriority","E31_FullCostOrder"]
 

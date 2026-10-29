@@ -79,7 +79,22 @@ namedConfigsD=
     ,("E4_NoMDLScore",e4base {outputSkeleton=induceOn {icMDLScore=False}})
     ,("E4_SingleExplanation",e4base {outputSkeleton=induceOn {icMode=FirstSceneOnly}})
     ,("E4_NoStructuralSharing",e4base {outputSkeleton=induceOn {icSharing=False}})]
+  -- Stage E5 (ARC.ContentFirstEvaluate.namedConfigsE5): E5_FrozenE4 (= E4_Off =
+  -- E31_Full, alias E5_EfficientOldBaseline) is the frozen old solver; the
+  -- output-first configurations bind the E4 skeleton to input-only typed
+  -- expressions (E5-A) and fall back to one-layer Map constructions (E5-B).
+  -- OutputFirstOnly/BindingOnly never enter the old paths; E5_Full runs the
+  -- bounded E5 search first and then the unchanged old paths (an old
+  -- train-exact program is preferred when both exist).
+  ++[("E5_FrozenE4",e4base),("E5_EfficientOldBaseline",e4base)
+    ,("E5_OutputFirstOnly",e4base {outputBinding=e5on {bcOutputFirstOnly=True}})
+    ,("E5_BindingOnly",e4base {outputBinding=e5on {bcOutputFirstOnly=True,bcMapEnabled=False}})
+    ,("E5_Full",e4base {outputBinding=e5on})
+    ,("E5_NoMinimalLift",e4base {outputBinding=e5on {bcMinimalLift=False}})
+    ,("E5_ConstantFirstOff",e4base {outputBinding=e5on {bcConstantFirst=False}})
+    ,("E5_NoInputPrecheck",e4base {outputBinding=e5on {bcInputPrecheck=False}})]
   where
+    e5on=bindOn {bcMapEnabled=True}
     d0=scaling 1 2 2 True
     e01=d0 {contentFirst=contentFirstOn {cfViews=True,cfGeometry=True,cfPlanBudget=2400,cfExecutionBudget=16000}}
     e31=regionConfigOn {rcPrecheck=True,rcLazyMDL=True}

@@ -248,7 +248,7 @@ if (typeof document !== 'undefined') (function () {
   function candById(cid) { return cands().filter(function (c) { return c.candidate_id === cid; })[0]; }
   function summary() { return D.trace.summary; }
 
-  var TABS = [['overview', '概览'], ['grid', '网格/对象'], ['pipeline', '搜索流程'], ['candidates', '候选浏览'], ['params', '参数目标'], ['derivation', '推导/Witness'], ['region', 'Scene/Region'], ['skeleton', '输出骨架'], ['events', '原始事件']];
+  var TABS = [['overview', '概览'], ['grid', '网格/对象'], ['pipeline', '搜索流程'], ['candidates', '候选浏览'], ['params', '参数目标'], ['derivation', '推导/Witness'], ['region', 'Scene/Region'], ['skeleton', '输出骨架'], ['binding', 'Output-first Binding'], ['events', '原始事件']];
   function render() {
     var nav = document.getElementById('tabs'); nav.innerHTML = '';
     TABS.forEach(function (t) { add(nav, h('button', { class: state.tab === t[0] ? 'on' : '', text: t[1], onclick: function () { state.tab = t[0]; render(); } })); });
@@ -256,7 +256,7 @@ if (typeof document !== 'undefined') (function () {
     V.errors.forEach(function (e) { add(main, h('div', { class: 'banner bad', text: '数据错误：' + e })); });
     V.warnings.forEach(function (e) { add(main, h('div', { class: 'banner warn', text: e })); });
     if (V.errors.length) return;
-    var fn = { overview: viewOverview, grid: viewGrid, pipeline: viewPipeline, candidates: viewCandidates, params: viewParams, derivation: viewDerivation, region: viewRegion, skeleton: viewSkeleton, events: viewEvents }[state.tab];
+    var fn = { overview: viewOverview, grid: viewGrid, pipeline: viewPipeline, candidates: viewCandidates, params: viewParams, derivation: viewDerivation, region: viewRegion, skeleton: viewSkeleton, binding: viewBinding, events: viewEvents }[state.tab];
     add(main, fn());
   }
 
@@ -627,6 +627,25 @@ if (typeof document !== 'undefined') (function () {
     out.push(card('计数', h('pre', { text: JSON.stringify(e4.counters, null, 1) })));
     return out;
   }
+  // ---- Stage E5: output-first binding (E4 skeleton holes bound to input-only typed expressions; one-layer Map)
+  function viewBinding() {
+    var e5 = D.record && D.record.output_binding, out = [];
+    if (!e5 || typeof e5 !== 'object') return [card('Output-first Binding（Stage E5）', h('div', { class: 'muted', text: 'E5 绑定路径未运行（配置关闭，或记录中没有 output_binding）。' }))];
+    out.push(card('状态', kv([['status', chip(e5.status, e5.status === 'InputProgramTrainExact' ? 'ok' : 'warn')], ['reason', e5.reason], ['prediction_ready', String(e5.prediction_ready)], ['程序种类', e5.program_kind],
+      ['E4 骨架状态 / 骨架绑定状态', e5.skeleton_status + ' / ' + e5.skeleton_binding_status], ['骨架尝试数 / 选用序号', e5.skeletons_tried + ' / ' + e5.skeleton_index],
+      ['候选生成 / 评估 / 预检跳过', e5.candidates_generated + ' / ' + e5.evaluations + ' / ' + e5.prechecked_invalid], ['预算截断', String(e5.budget_truncated)], ['冲突', (e5.conflicts || []).join('；') || '无']])));
+    if (e5.program) out.push(card('冻结的 BoundOutputProgram（只读一个输入网格；不含观测值 / case 索引 / 训练网格）', h('pre', { text: e5.program.text }), kv([['body', e5.program.body], ['skeleton id', e5.program.skeleton_id], ['provenance', e5.program.provenance], ['inputs_only', String(e5.program.inputs_only)]])));
+    out.push(card('Hole 绑定（观测列只是拟合目标；绑定表达式只读输入）', h('div', { class: 'scroll', id: 'e5-holes' }, table(['hole', 'type', 'frame', 'role', '观测列（训练输出）', '绑定（输入表达式）', '备选', '输入侧取值', '评估 / 预检', 'status'], (e5.holes || []).map(function (x) {
+      return ['?' + x.hole, x.type, x.frame, x.role, (x.observed || []).map(function (v) { return 'c' + v.case_index + '=' + v.value; }).join(' '), x.binding == null ? '—' : x.binding, (x.alternatives || []).join('；') || '—',
+        (x.input_values || []).map(function (v) { return 'c' + v.case_index + '=' + (typeof v.value === 'object' ? 'err' : v.value); }).join(' '), x.evaluated + ' / ' + x.prechecked_invalid, chip(x.status, x.status === 'bound' ? 'ok' : 'warn')]; })))));
+    out.push(card('构造 Witness：Render(Q, B(I_j)) 逐格等于 O_j', h('div', { class: 'scroll', id: 'e5-witness' }, table(['case', 'render == output'], (e5.construction_witness || []).map(function (w) { return [w.case_index, chip(w.render_equals_output ? 'exact' : 'mismatch', w.render_equals_output ? 'ok' : 'bad')]; })))));
+    if (e5.minimal_lift && e5.minimal_lift.length) out.push(card('MinimalLift 链（每个槽在首个反例 case 才被提升为 Hole；前缀模板重渲染）', h('div', { class: 'scroll', id: 'e5-lifts' }, table(['反例 case', 'hole', 'role', '旧字面量 → 新值', '仍为字面量的槽', '前缀渲染', 'Δcost'], e5.minimal_lift.map(function (l) { return [l.counterexample_case, '?' + l.hole, l.role, l.old_literal + ' → ' + l.new_value, l.preserved_literal_slots, (l.prefix_renders || []).map(function (r) { return 'c' + r.case_index + (r.exact ? '✓' : '✗'); }).join(' '), l.cost_delta]; })))));
+    var mp = e5.map;
+    if (mp) out.push(card('E5-B 一层 Map / Filter（输入对象集合 → 逐对象构件；渲染拒绝重叠）', kv([['status', chip(mp.status, mp.status === 'InputProgramTrainExact' ? 'ok' : 'warn')], ['reason', mp.reason], ['候选 / 渲染 / 首个拟合序号', mp.candidates + ' / ' + mp.rendered + ' / ' + mp.first_fit_index], ['预检丢弃的 (source, component)', mp.prechecked_components], ['失败分布', JSON.stringify(mp.failures)], ['source 可用', String(mp.source_available)], ['预算截断', String(mp.budget_truncated)]]),
+      mp.program ? h('pre', { text: mp.program.text }) : null,
+      h('div', { class: 'scroll', id: 'e5-map-witness' }, table(['case', 'source objects', '每对象构件数', 'exact', 'order invariant', 'render'], (mp.witness || []).map(function (w) { return [w.case_index, w.source_objects, (w.component_objects || []).map(function (o) { return o.components_placed.join('+'); }).join(' '), chip(w.exact ? 'exact' : 'mismatch', w.exact ? 'ok' : 'bad'), String(w.order_invariant), w.render]; })))));
+    return out;
+  }
   function viewDerivation() {
     var w = (D.witnesses || {}).execution_witnesses, out = [];
     out.push(card('选中程序', kv([['程序结构 ID', summary().program_transform_id], ['类型', summary().program_kind]]), D.record.program_transform_ast ? astTree(D.record.program_transform_ast) : h('pre', { text: (D.record.program || '无程序').slice(0, 3000) })));
@@ -758,6 +777,8 @@ if (typeof document !== 'undefined') (function () {
     // Stage E3.1 region cards: count rendered rows (never grep strings that also live in this script)
     run('region_e31', function () { state.tab = 'region'; });
     run('skeleton_e4', function () { state.tab = 'skeleton'; });
+    run('binding_e5', function () { state.tab = 'binding'; });
+    report.e5_cards = { hole_rows: Math.max(0, document.querySelectorAll('#e5-holes tr').length - 1), witness_rows: Math.max(0, document.querySelectorAll('#e5-witness tr').length - 1), lift_rows: Math.max(0, document.querySelectorAll('#e5-lifts tr').length - 1), map_witness_rows: Math.max(0, document.querySelectorAll('#e5-map-witness tr').length - 1) };
     report.e4_cards = { hole_rows: Math.max(0, document.querySelectorAll('#e4-holes tr').length - 1), role_rows: Math.max(0, document.querySelectorAll('#e4-roles tr').length - 1), witness_rows: Math.max(0, document.querySelectorAll('#e4-witness tr').length - 1) };
     report.region_cards = { precheck_witness_rows: Math.max(0, document.querySelectorAll('#precheck-witnesses tr').length - 1), precheck_skipped_rows: Math.max(0, document.querySelectorAll('#precheck-skipped tr').length - 1), goal_progress_rows: document.querySelectorAll('#goal-progress .goal-progress-row').length };
     report.embedded_unchanged = document.getElementById('trace-data').textContent.length === before;

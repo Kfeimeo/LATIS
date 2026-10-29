@@ -209,7 +209,7 @@ sizeRuleJSON g p=
 -- Hole bindings of the executed program: size rule leaves and typed slot expressions.
 typedBindings :: Program -> [String]
 typedBindings p=
-  let Program _ ex defs _ _ _ size tr _ cfp rgp=p
+  let Program _ ex defs _ _ _ size tr _ cfp rgp bnd=p
       defsOf=case ex of Inline d->[d]; CallTop n->maybe [] (:[]) (M.lookup n defs)
       slots=concat [[("first-AX",fst (bodyFirst b)),("first-AY",snd (bodyFirst b)),("following-AX",fst (bodyNext b)),("following-AY",snd (bodyNext b))] | Definition _ b _<-defsOf]
   in [ "size.width = "++renderT gridFeatureName (srWidth r) | Just r<-[size]]
@@ -217,6 +217,7 @@ typedBindings p=
      ++[ "objects = "++transformText t | Just t<-[tr]]
      ++[ "output_spec = "++show c | Just c<-[cfp]]
      ++[ "region_program = "++show c | Just c<-[rgp]]
+     ++[ "bound_output_program = "++show c | Just c<-[bnd]]
      ++[ s++" = "++renderT slotLeafName e | (s,Typed e)<-slots, tr==Nothing, cfp==Nothing]
 
 stageAFeaturesJSON :: Graph -> String
