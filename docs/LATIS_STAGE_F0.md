@@ -46,7 +46,7 @@ Constructor = Pack{source,axis,order,gap,anchor,align=AlignMin,canvas,bg}
 * `UniqueDisjointProjectionAxis`：恰好一轴的 bbox 投影两两不相交才成功；少于两个对象 → `AmbiguousAxis`；两轴皆可 → `AmbiguousAxis`；皆不可 → `NoDisjointAxis`。
 * `Pack` 语义：按序保留 Appearance；第一个对象的 bbox 从 anchor 开始，后续 `min = prev.max + 1 + gap`，垂直轴 AlignMin；`TightBounds` 画布 = 放置像素的 `(max x+1, max y+1)`（即 anchor + 范围）；`CanvasAsInput` 下越界是 `LayoutError(OutsideCanvas)`（**执行器自行检查**，共享渲染器只拒绝重叠）。`gap==0` 只表示 bbox 相接，像素可融合。
 * `Place`：复用 E5 的 `KeepSource/FillBBox k/ShellAround k/FillInterior`（`MapConstruct.componentObject`）在对象自身位置生成像素，再按 anchor 平移；`AnchorKeepSource` 保留原位置。
-* 渲染：放置结果转成全字面量 `SceneT`（`maskToShape`）交给 E4 `renderScene`；重叠 → `RenderError`；像素来源（`Placed{plRef,...}`）保留为 provenance。
+* 渲染：`paintPlaced` 直接按 E4 渲染器的像素语义绘制（对象两两不交否则 `RenderError`，画布 1..30，背景填充）；`renderViaTemplate` 保留经 `maskToShape → renderScene` 的模板路径，单测对两者做差分（结果网格与重叠拒绝均一致）。`Place` 的组件像素直接由对象计算（KeepSource = 自身像素、FillBBox k、ShellAround k、FillInterior），`placeComponentsViaE5` 经 E5 `componentObject` 的路径同样只用于差分单测。对象实例的 `IsHollow/IsHollowRectangle/IsSolidRectangle` 事实在抽取时作为惰性字段缓存（`mkSceneObj`，`Construct.Mask` 为纯语义），每次候选执行只读缓存。像素来源（`Placed{plRef,...}`）保留为 provenance。
 * 成本（冻结）：Pack/Place 3；Extract 1；Filter = 谓词成本；SelectUnique 2+集合；轴字面量 1 / 关系 2；order 1；gap 1；anchor 字面量 1 / FromObject 2+ref / KeepSource 1；canvas 1；bg 字面量 2 / FromView 1；组件按 E5 `mapCost`。
 * `programKind`：`constructive_group_pack` / `constructive_select_place`；JSON 由 `programJSON` 写出，键集合不含 target/output/observed/test/case_index。
 
