@@ -499,7 +499,7 @@ frontSearch mode conf examples
           let ir=induceOutputSkeleton e4 {icEnabled=True} (map snd examples)
               structureWork=M.findWithDefault 0 "e4_structural_work" (irCounters ir)
               res=bindTask e5 examples ir
-              work=brEvaluations res*length examples+brPrechecked res+maybe 0 mfRendered (brMap res)
+              work=brEvaluations res*length examples+brPrechecked res+brJointPartials res+brJointPrograms res*length examples+maybe 0 (\m->mfRendered m+mfSafeChecked m) (brMap res)
           mapM_ (uncurry inc) (e4Metrics ir)
           onGraph (\g->g {outputSkeletonRun=Just ir})
           mapM_ (uncurry inc) (e5Metrics structureWork res)
@@ -507,8 +507,8 @@ frontSearch mode conf examples
           onGraph (\g->g {outputBindingRun=Just res})
           traceMsg ("output binding: "++bindStatusText (brStatus res)++"; "++brReason res)
           emit [("scope",DG.jstr "OutputBinding"),("branch_id",DG.jstr "output_binding"),("parent_id",DG.jstr "task"),("event",DG.jstr "completed"),("status",DG.jstr (bindStatusText (brStatus res))),("prediction_ready",DG.jbool (brStatus res==InputProgramTrainExact))
-               ,("evaluated",show (brEvaluations res)),("prechecked_invalid",show (brPrechecked res)),("stop_reason",DG.jstr (if brStatus res==InputProgramTrainExact then "FoundFit" else if brTruncated res then "BudgetCut" else "NoFitYet"))
-               ,("exhaustiveness",DG.jstr (if brStatus res==InputProgramTrainExact then "Unknown" else if brTruncated res then "ProvenNotExhausted" else "ProvenExhausted")),("exhaustiveness_scope",DG.jstr "bounded typed input-expression grammar per hole of the bounded E4 skeletons, then the bounded one-layer Map grammar")]
+               ,("evaluated",show (brEvaluations res)),("prechecked_invalid",show (brPrechecked res)),("stop_reason",DG.jstr (if brStatus res==InputProgramTrainExact then "FoundFit" else if brTruncated res || maybe False mfTruncated (brMap res) then "BudgetCut" else "NoFitYet"))
+               ,("exhaustiveness",DG.jstr (if brStatus res==InputProgramTrainExact then "Unknown" else if brTruncated res || maybe False mfTruncated (brMap res) then "ProvenNotExhausted" else "Unknown")),("exhaustiveness_scope",DG.jstr "visited bounded skeleton/binding frontiers and one-layer Map prefix; no global exhaustion claim for ungenerated alternatives")]
           case (brStatus res,brProgram res) of
             (InputProgramTrainExact,Just bp)->do
               let p=(mkProgram (Inline (Definition scanKey (Body (Lit 0,Lit 0) (Lit 0,Lit 0)) True)) M.empty M.empty) {progBound=Just bp,progSize=Nothing}

@@ -1,5 +1,8 @@
 # LATIS Stage B 实验报告：抽象指称层级（Bounds / 布尔原语 / 案例相对结构泛化 / Witnessed VSA / 分层搜索）
 
+<!-- artifact-cleanup-20261030 -->
+> 2026-10-30 清理说明：本阶段的旧失败搜索原始详情与日志已清理，汇总、成功记录和快照保留；原始记录全量重算命令不再保证可用。详见[清理记录](../cleanup/LATIS_ARTIFACT_CLEANUP_20261030.md)。
+
 本报告只记录本轮实际测得的数字。设计与语义见 `docs/LATIS_STAGE_B.md`；所有数据可由 `./scripts/run_stage_b.ps1` 复现。**本轮不做任何 test 泛化声明**：ARC 任务只用训练对，heldout 仅在合成机制任务上作为评分信号报告。
 
 ## 1. 运行环境与完整性

@@ -19,7 +19,8 @@
 -- non-linear repeats, multi-colour sources, recolouring by rank.
 module Synthesis.Collection.Output.MapConstruct
   ( SourceSet(..), ColourSpec(..), Component(..), MapCanvas(..), MapBg(..), MapProgram(..), MapWitness(..), MapFit(..)
-  , runMapProgram, mapSceneFor, fitMap, sourceAvailable, mapProgramText, mapProgramJSON, mapFitJSON, mapCost, mapVersion, maskToShape
+  , runMapProgram, mapSceneFor, fitMap, fitMapWith, sourceAvailable, mapProgramText, mapProgramJSON, mapFitJSON, mapCost, mapVersion, maskToShape
+  , mandatoryConflict, sourceObjects, componentObject, candidates, candidatesWith
   ) where
 
 import Latent.Grid
@@ -27,7 +28,7 @@ import Synthesis.Collection.Geometry.View (ViewId(..), viewText)
 import Synthesis.Collection.Geometry.Cover (PixelSet)
 import Synthesis.Collection.Output.Template
 import Synthesis.Collection.Output.InputCtx
-import Synthesis.Collection.Diagnostics (jstr, jobj, jarr, jbool, jmaybe)
+import Synthesis.Collection.Diagnostics (jstr, jobj, jarr, jbool, jmaybe, timedForce)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.List (sortOn, nub, sort)
@@ -110,14 +111,44 @@ mapCost mp=srcC (mpSource mp)+sum (map compC (mpComponents mp))+(case mpCanvas m
 
 data MapWitness = MapWitness { mwCase :: Int, mwSourceCount :: Int, mwComponentPixels :: [(Int,[Int])], mwExact :: Bool, mwOrderInvariant :: Bool, mwRender :: String } deriving (Eq,Show)
 data MapFit = MapFit { mfStatus :: String, mfReason :: String, mfProgram :: Maybe MapProgram, mfWitness :: [MapWitness], mfCandidates :: Int, mfRendered :: Int, mfFirstFitIndex :: Maybe Int
-                     , mfFailures :: [(String,Int)], mfTruncated :: Bool, mfSourceAvailable :: Bool, mfAlternatives :: [MapProgram], mfPrechecked :: Int } deriving (Eq,Show)
+                     , mfFailures :: [(String,Int)], mfTruncated :: Bool, mfSourceAvailable :: Bool, mfAlternatives :: [MapProgram], mfPrechecked :: Int
+                     , mfSafeChecked :: Int, mfSafeRejected :: Int, mfCacheHits :: Int, mfPruneWitnesses :: [(MapProgram,String)], mfBudgetUsed :: Int } deriving (Eq,Show)
+
+-- Necessary condition after Filter: every emitted cell is mandatory and the
+-- renderer permits neither erase nor overwrite. Missing pixels are NOT tested.
+-- Canvas is fixed to the training output dimensions by the candidate grammar.
+mandatoryConflict :: [(Grid,Grid)] -> [InputCtx] -> MapProgram -> Maybe String
+mandatoryConflict pairs ctxs mp=first [checkCase k y ctx | (k,((_,y),ctx))<-zip [0::Int ..] (zip pairs ctxs)]
+  where
+    first []=Nothing; first (Nothing:xs)=first xs; first (x:_)=x
+    checkCase k y ctx=case sourceObjects ctx (mpSource mp) of
+      Left e->Just ("SourceUnavailable: "++e)
+      Right os->go k y M.empty [(i,c,o) | (i,o)<-zip [0::Int ..] os,c<-mpComponents mp]
+    go _ _ _ []=Nothing
+    go k y seen ((i,c,o):rest)=case componentObject c o of
+      Left e->Just ("InvalidComponent: "++e)
+      Right Nothing->go k y seen rest
+      Right (Just ob)->case shapeOfTemplate M.empty (otShape ob) >>= evalShape of
+        Left e->Just ("InvalidShape: "++e)
+        Right px->
+          let ox=either (const 0) id (evalInt M.empty (otX ob)); oy=either (const 0) id (evalInt M.empty (otY ob)); col=either (const (-1)) id (evalColour M.empty (otColour ob))
+              cells=[Coord (x+ox) (z+oy) | Coord x z<-S.toList px]; Dimensions w h=dimensions y
+              bad=[(p,why) | p@(Coord x z)<-cells,why<-
+                ["InvalidOutOfCanvas" | x<0 || z<0 || x>=w || z>=h]++
+                ["GuaranteedOverlap" | M.member p seen]++
+                ["GuaranteedColourMismatch" | x>=0,z>=0,x<w,z<h,rows y!!z!!x/=col]]
+          in case bad of
+            ((p,why):_)->Just (why++" case="++show k++" pixel="++show p++" object="++show i++" component="++show c++" emitted="++show col)
+            []->go k y (foldr (\p->M.insert p i) seen cells) rest
 
 -- Is there a view on which every training input has at least one object?
 sourceAvailable :: [InputCtx] -> Bool
 sourceAvailable ctxs=not (null ctxs) && or [all (\c->either (const False) (not . null . viObjects) (viewInfo c v)) ctxs | v<-legalViewsOf ctxs]
 
 candidates :: [(Grid,Grid)] -> [InputCtx] -> ([MapProgram],Int)
-candidates pairs ctxs=
+candidates=candidatesWith True
+candidatesWith :: Bool -> [(Grid,Grid)] -> [InputCtx] -> ([MapProgram],Int)
+candidatesWith legacyPrecheck pairs ctxs=
   let views=legalViewsOf ctxs
       inColours=commonColoursOf ctxs
       outColours=sort (nub (concatMap (concat . rows . snd) pairs))
@@ -136,7 +167,7 @@ candidates pairs ctxs=
           in either (const []) (\sh->[(Coord (x+ox) (y+oy),colr) | Coord x y<-S.toList sh]) (shapeOfTemplate M.empty (otShape ob) >>= evalShape)
         _->[]
       cellOf y px py=rows y!!py!!px
-      compsFor s=let ok=[c | c<-allComps, consistent s c]
+      compsFor s=let ok=[c | c<-allComps, not legacyPrecheck || consistent s c]
                      keep=[c | c@KeepSource{}<-ok]; fills=[c | c@FillBBox{}<-ok]; shells=[c | c@ShellAround{}<-ok]; interiors=[c | c@FillInterior{}<-ok]
                  in ([[k] | k<-keep]++[[f] | f<-fills]++[[sh] | sh<-shells]++[[i] | i<-interiors]
                      ++[[k,sh] | k<-keep, sh<-shells]++[[k,i] | k<-keep, i<-interiors]++[[sh,i] | sh<-shells, i<-interiors]
@@ -153,7 +184,10 @@ candidates pairs ctxs=
 -- Enumerate in cost order and render every candidate on every training input
 -- (stopping at the first failing case); the first train-exact program wins.
 fitMap :: Int -> Int -> [(Grid,Grid)] -> MapFit
-fitMap budget nAlt pairs=
+fitMap=fitMapWith False
+
+fitMapWith :: Bool -> Int -> Int -> [(Grid,Grid)] -> MapFit
+fitMapWith safe budget nAlt pairs=
   let ctxs=map (inputCtx . fst) pairs
       (cands,pre)=candidates pairs ctxs
       avail=sourceAvailable ctxs
@@ -161,18 +195,27 @@ fitMap budget nAlt pairs=
         where go [] _ n=("exact",n)
               go ((_,y):rest) (c:cs) n=case mapSceneFor mp c of
                 Left e->(if "no background" `isIn` e then "BackgroundUnavailable" else "SourceUnavailable",n)
-                Right (sc,_)->case renderScene sc M.empty of
+                Right (sc,_)->case timedForce "e51_map_render" (either length (length . rows . rdGrid)) (renderScene sc M.empty) of
                   Left e->(if "overlaps" `isIn` e then "RenderInvalid(overlap)" else if "outside" `isIn` e then "RenderInvalid(canvas)" else "RenderInvalid",n+1)
                   Right r->if rdGrid r==y then go rest cs (n+1) else ("RenderedNoFit",n+1)
               go _ [] n=("exact",n)
       isIn needle hay=any (\i->take (length needle) (drop i hay)==needle) [0..length hay-length needle]
-      scan _ [] fits fails rendered=(fits,fails,rendered,False)
-      scan i (mp:rest) fits fails rendered
-        | i>=budget = (fits,fails,rendered,True)
-        | otherwise = let (st,r)=classify mp in
-            if st=="exact" then (if length fits>=nAlt then (fits++[(i,mp)],fails,rendered+r,False) else scan (i+1) rest (fits++[(i,mp)]) fails (rendered+r))
-            else scan (i+1) rest fits (M.insertWith (+) st 1 fails) (rendered+r)
-      (fits,fails,rendered,trunc)=scan 0 cands [] M.empty 0
+      scan i [] fits fails rendered _ checked rejected hits proofs=(fits,fails,rendered,False,checked,rejected,hits,proofs,i)
+      scan i (mp:rest) fits fails rendered cache checked rejected hits proofs
+        | i>=budget = (fits,fails,rendered,True,checked,rejected,hits,proofs,i)
+        | otherwise =
+            let key=(mpSource mp,mpComponents mp)
+                cached=M.lookup key cache
+                proof=if safe then maybe (timedForce "e51_map_precheck" (maybe 0 length) (mandatoryConflict pairs ctxs mp)) id cached else Nothing
+                cache'=if safe then M.insert key proof cache else cache
+                checked'=checked+if safe then 1 else 0
+                hits'=hits+if safe && isJust cached then 1 else 0
+            in case proof of
+              Just why->scan (i+1) rest fits (M.insertWith (+) "SafeNecessaryCondition" 1 fails) rendered cache' checked' (rejected+1) hits' (if length proofs<16 then proofs++[(mp,why)] else proofs)
+              Nothing->let (st,r)=classify mp in
+                if st=="exact" then (if length fits>=nAlt then (fits++[(i,mp)],fails,rendered+r,False,checked',rejected,hits',proofs,i+1) else scan (i+1) rest (fits++[(i,mp)]) fails (rendered+r) cache' checked' rejected hits' proofs)
+                else scan (i+1) rest fits (M.insertWith (+) st 1 fails) (rendered+r) cache' checked' rejected hits' proofs
+      (fits,fails,rendered,trunc,checked,rejected,hits,proofs,used)=scan 0 cands [] M.empty 0 M.empty 0 0 0 []
       witnessOf mp=[MapWitness k (either (const 0) length (sourceObjects c (mpSource mp))) (either (const []) snd (mapSceneFor mp c)) (runMapProgram mp x==Right y)
                      (case mapSceneFor mp c of Right (sc,_)->fmap rdGrid (renderScene sc M.empty)==fmap rdGrid (renderScene sc {stObjects=reverse (stObjects sc)} M.empty); _->True)
                      (either id (const "ok") (runMapProgram mp x)) | (k,((x,y),c))<-zip [0..] (zip pairs ctxs)]
@@ -184,7 +227,7 @@ fitMap budget nAlt pairs=
       reason=case fits of
         ((i,mp):_)->"map program #"++show i++" of "++show (length cands)++" renders every training output: "++mapProgramText mp
         []->if not avail then "no scene view on which every training input has an object" else if trunc then "map budget "++show budget++" exhausted" else "none of the "++show (length cands)++" bounded map programs renders every training output"
-  in MapFit status reason (fmap snd (headMay fits)) (maybe [] witnessOf (fmap snd (headMay fits))) (length cands) rendered (fmap fst (headMay fits)) (M.toList fails) trunc avail (map snd (drop 1 fits)) pre
+  in MapFit status reason (fmap snd (headMay fits)) (maybe [] witnessOf (fmap snd (headMay fits))) (length cands) rendered (fmap fst (headMay fits)) (M.toList fails) trunc avail (map snd (drop 1 fits)) pre checked rejected hits proofs used
   where headMay xs=case xs of (x:_)->Just x; []->Nothing
 
 compText :: Component -> String
@@ -200,6 +243,12 @@ mapProgramJSON mp=jobj [("program",jstr "MapProgram"),("version",jstr mapVersion
   ,("cost",show (mapCost mp)),("text",jstr (mapProgramText mp))]
 mapFitJSON :: MapFit -> String
 mapFitJSON f=jobj [("status",jstr (mfStatus f)),("reason",jstr (mfReason f)),("program",jmaybe mapProgramJSON (mfProgram f)),("alternatives",jarr (map mapProgramJSON (mfAlternatives f)))
+  ,("map_pruning",jobj [("complete_candidate_universe",show (mfCandidates f)),("complete_candidates_considered",show (mfBudgetUsed f)),("execution_budget_used",show (mfBudgetUsed f))
+     ,("safe_prechecked",show (mfSafeChecked f)),("safe_rejected",show (mfSafeRejected f)),("cache_hits",show (mfCacheHits f)),("remaining",show (max 0 (mfCandidates f-mfBudgetUsed f)))
+     ,("universe_consistent",jbool (mfBudgetUsed f<=mfCandidates f && mfSafeRejected f<=mfSafeChecked f))
+     ,("budget_unit",jstr "one fixed-universe complete program considered, including safe rejects; rendered counts training-case renderer calls")
+     ,("enumeration",jstr "legacy cost-sorted finite universe retained; lazy Map enumeration NotImplemented")
+     ,("witnesses",jarr [jobj [("program",mapProgramJSON mp),("necessary_condition",jstr why),("source_filter_scope",jstr (sourceText (mpSource mp))),("rejected_program_count",show (1::Int)),("proof",jstr "mandatory pixels cannot be erased or overwritten; filter applied before checking; incomplete coverage never pruned")] | (mp,why)<-mfPruneWitnesses f])])
   ,("witness",jarr [jobj [("case_index",show (mwCase w)),("source_objects",show (mwSourceCount w)),("component_objects",jarr [jobj [("object",show i),("components_placed",jarr (map show ns))] | (i,ns)<-mwComponentPixels w]),("exact",jbool (mwExact w)),("order_invariant",jbool (mwOrderInvariant w)),("render",jstr (mwRender w))] | w<-mfWitness f])
   ,("candidates",show (mfCandidates f)),("rendered",show (mfRendered f)),("first_fit_index",jmaybe show (mfFirstFitIndex f)),("failures",jobj [(k,show n) | (k,n)<-mfFailures f]),("budget_truncated",jbool (mfTruncated f)),("source_available",jbool (mfSourceAvailable f))
   ,("prechecked_components",show (mfPrechecked f)),("precheck_note",jstr "a (source, component) pair is dropped when some pixel it paints disagrees with a training output (necessary condition of exactness, checked once per pair)")]

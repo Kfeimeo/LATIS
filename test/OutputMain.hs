@@ -120,7 +120,7 @@ main=do
     assert (taskId t++": expected E4 status "++show (expectedStatusO (ioFamily ins))) (st==Just (expectedStatusO (ioFamily ins)))
   let arcTasks=[("1c786137",True),("2dc579da",True),("5582e5ca",True),("d9fac9be",True),("c909285e",True),("0b148d64",True)]
   arcRows<-forM arcTasks $ \(tid,_)->do
-    let path="data/arc1-training/"++tid++".json"
+    let path="results/stage_e4/e4-20261029-final/train_only/"++tid++".json"
     exists<-doesFileExist path
     if not exists then putStrLn ("SKIP "++tid) >> pure (tid,"missing") else do
       task<-either error id <$> loadTask path

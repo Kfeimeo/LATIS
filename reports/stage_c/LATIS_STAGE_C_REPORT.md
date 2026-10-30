@@ -1,5 +1,8 @@
 # LATIS 阶段 C 实验报告：对象数量可变的合成、Shape 代数与目标驱动的抽象搜索
 
+<!-- artifact-cleanup-20261030 -->
+> 2026-10-30 清理说明：本阶段的旧失败搜索原始详情与日志已清理，汇总、成功记录和快照保留；原始记录全量重算命令不再保证可用。详见[清理记录](../cleanup/LATIS_ARTIFACT_CLEANUP_20261030.md)。
+
 本报告只记录本轮实际测得的数字；设计与语义见 `docs/LATIS_STAGE_C.md`。所有数字由 `results/stage_c/` 下的机器可读结果生成（`metrics.json`、`per_task.csv`、`mechanism_metrics.csv`、`cardinality_diagnosis.json`），可由 `./scripts/run_stage_c.ps1` 复现。**不做任何 test 泛化声明**：ARC 任务只用训练对；heldout 仅在合成机制任务上作为评分信号报告。
 
 ## 1. 运行环境、完整性与基线冻结

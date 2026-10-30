@@ -92,9 +92,22 @@ namedConfigsD=
     ,("E5_Full",e4base {outputBinding=e5on})
     ,("E5_NoMinimalLift",e4base {outputBinding=e5on {bcMinimalLift=False}})
     ,("E5_ConstantFirstOff",e4base {outputBinding=e5on {bcConstantFirst=False}})
-    ,("E5_NoInputPrecheck",e4base {outputBinding=e5on {bcInputPrecheck=False}})]
+    ,("E5_NoInputPrecheck",e4base {outputBinding=e5on {bcInputPrecheck=False}})
+    ,("E51_FrozenE5",e4base {outputBinding=e5on})
+    ,("E51_StructuralHolesOnly",e4base {outputBinding=e5on {bcStructuralHoles=True}})
+    ,("E51_JointReferentsOnly",e4base {outputBinding=e5on {bcJointReferents=True,bcStructuralPrior=True}})
+    ,("E51_MapPruneOnly",e4base {outputBinding=e5on {bcMapSafePrune=True}})
+    ,("E51_Full",e4base {outputBinding=e51on})
+    ,("E51_NoStructuralPrior",e4base {outputBinding=e51on {bcStructuralPrior=False}})
+    ,("E51_NoMapSafePrune",e4base {outputBinding=e51on {bcMapSafePrune=False}})
+    ,("E51_OutputFirstOnly",e4base {outputBinding=e51on {bcOutputFirstOnly=True}})
+    -- Explicit negative controls; incremental induction is NOT implemented.
+    ,("E51_IncrementalLiftOnly",e4base {outputBinding=e5on})
+    ,("E51_EagerAntiUnify",e4base {outputBinding=e51on {bcMinimalLift=False}})
+    ,("E51_LiftWitnessOnly",e4base {outputBinding=e5on})]
   where
     e5on=bindOn {bcMapEnabled=True}
+    e51on=e5on {bcStructuralHoles=True,bcJointReferents=True,bcStructuralPrior=True,bcMapSafePrune=True}
     d0=scaling 1 2 2 True
     e01=d0 {contentFirst=contentFirstOn {cfViews=True,cfGeometry=True,cfPlanBudget=2400,cfExecutionBudget=16000}}
     e31=regionConfigOn {rcPrecheck=True,rcLazyMDL=True}

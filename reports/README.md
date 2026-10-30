@@ -23,5 +23,8 @@
 | `stage_e31/` | [LATIS_STAGE_E31_REPORT.md](stage_e31/LATIS_STAGE_E31_REPORT.md) | `../docs/LATIS_STAGE_E31.md`、`../docs/audit/LATIS_STAGE_E31_AUDIT.md` |
 | `stage_e4/` | [LATIS_STAGE_E4_REPORT.md](stage_e4/LATIS_STAGE_E4_REPORT.md) | `../docs/LATIS_STAGE_E4.md`、`../docs/audit/LATIS_STAGE_E4_AUDIT.md` |
 | `stage_e5/` | [LATIS_STAGE_E5_REPORT.md](stage_e5/LATIS_STAGE_E5_REPORT.md) | `../docs/LATIS_STAGE_E5.md`、`../docs/audit/LATIS_STAGE_E5_AUDIT.md` |
+| `stage_e51/` | [LATIS_STAGE_E51_REPORT.md](stage_e51/LATIS_STAGE_E51_REPORT.md) | `../docs/LATIS_STAGE_E51.md`、`../docs/LATIS_STAGE_E51_AUDIT.md` |
 
 生成报告表格的脚本（`scripts/report_*.py`、`scripts/make_*_report.py`）输出到对应目录。
+
+2026-10-30 已按用户要求清理旧阶段的失败搜索详情、日志及编译缓存；汇总、成功记录和最新 E5.1 正式批次保留。旧全量原始记录重算命令可能不再适用，见[清理记录](cleanup/LATIS_ARTIFACT_CLEANUP_20261030.md)。

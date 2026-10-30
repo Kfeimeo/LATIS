@@ -15,7 +15,7 @@ import Synthesis.Collection.Output.Induce (InduceResult(..), statusText)
 import Synthesis.Collection.Output.Template (HoleType(..))
 import Synthesis.Collection.Output.Binding
 import Synthesis.Collection.Output.MapConstruct (MapFit(..))
-import ARC.ContentFirstEvaluate (namedConfigsE5)
+import ARC.StageDEvaluate (configByNameD)
 import ARC.StageAEvaluate (trainExactOf)
 import ARC.Dataset (Task(..), TestPair(..))
 import ARC.Evaluate (jsonString)
@@ -182,7 +182,7 @@ runMechanismB out names=do
       ,("heldout",objectJSON [("input",show (rows (fst (ibHeld ins)))),("output",show (rows (snd (ibHeld ins))))])
       ,("expected",objectJSON [("e5_status",jsonString (show (exStatus ex))),("program_kind",jsonString (exKind ex)),("heldout_prediction_exact",boolJSON (exHeldout ex)),("extra",jsonString (exExtra ex))])])
     forM names $ \name->do
-      cfg<-maybe (error ("unknown configuration "++name)) pure (lookup name namedConfigsE5)
+      cfg<-maybe (error ("unknown configuration "++name)) pure (configByNameD name)
       start<-getMonotonicTimeNSec
       let f=frontSearch SafeOnline cfg (training task)
       finished<-timeout 180000000 (evaluate (length (show f)))

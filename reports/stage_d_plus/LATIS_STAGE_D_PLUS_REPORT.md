@@ -1,5 +1,8 @@
 # Stage D+ 诊断与 Scaling 实验报告
 
+<!-- artifact-cleanup-20261030 -->
+> 2026-10-30 清理说明：本阶段的旧失败搜索原始详情与日志已清理，汇总、成功记录和快照保留；原始记录全量重算命令不再保证可用。详见[清理记录](../cleanup/LATIS_ARTIFACT_CLEANUP_20261030.md)。
+
 本报告从逐任务原始 JSON 和 search_diagnostics.json 独立复算。run_id `dplus-20261026-v2`；所有记录 binary SHA256 `da1f18a755cd591276b8e0d0341a97b81e96395a267c659f56b23dc5be76ce94`。D0 回归门禁：True。
 
 ## 范围及结果

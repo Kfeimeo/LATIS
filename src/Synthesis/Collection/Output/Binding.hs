@@ -24,6 +24,7 @@ module Synthesis.Collection.Output.Binding
   , BindConfig(..), bindOff, bindOn, BindStatus(..), HoleBinding(..), BindResult(..), bindSkeleton, bindTask, bindResultJSON, bindStatusText, bindStatusCode, e5MetricNames, e5Metrics, intCandidates, colCandidates
   , BoundOutputProgram(..), ProgramBody(..), runBoundOutputProgram, boundProgramJSON, boundProgramText, boundProgramKind
   , LiftWitness(..), liftChain, liftWitnessJSON, e5BindVersion
+  , jointCost, strictFrame
   ) where
 
 import Latent.Grid
@@ -34,10 +35,11 @@ import Synthesis.Collection.Region.Partition (RegionNode(..), regionBoundsOf)
 import Synthesis.Collection.Output.Template
 import Synthesis.Collection.Output.InputCtx
 import Synthesis.Collection.Output.MapConstruct
-import Synthesis.Collection.Output.Induce (Skeleton(..), InduceResult(..))
+import Synthesis.Collection.Output.Induce (Skeleton(..), InduceResult(..), skeletonJSON)
+import Synthesis.Collection.Output.StructuralHoles
 import Synthesis.Collection.Diagnostics (jstr, jobj, jarr, jbool, jmaybe, stableHash, timedForce)
 import qualified Data.Map.Strict as M
-import Data.List (sortOn, isPrefixOf, isSuffixOf, nubBy)
+import Data.List (sortOn, isPrefixOf, isSuffixOf, nubBy, nub, foldl')
 import Data.Maybe (listToMaybe)
 
 e5BindVersion :: String
@@ -165,12 +167,30 @@ data BoundOutputProgram = BoundOutputProgram { bopBody :: ProgramBody, bopSkelet
 runBoundOutputProgram :: BoundOutputProgram -> Grid -> Either String Grid
 runBoundOutputProgram prog g=case bopBody prog of
   SkeletonBody sc ints cols->do
+    -- E5 Frozen retains its exact runtime. New programs carry a typed contract;
+    -- validate roots and scopes before evaluating integer observations.
+    if "E51/" `isPrefixOf` bopProvenance prog then validateFrames ("E51/strict" `isPrefixOf` bopProvenance prog) sc ints cols else Right ()
     let ctx=inputCtx g
     bi<-traverse (\e->evalIntX ctx e) ints
     bc<-traverse (\e->evalColX ctx e) cols
     r<-renderScene sc (M.union bi bc)
     Right (rdGrid r)
   MapBody mp->runMapProgram mp g
+
+validateFrames :: Bool -> SceneT -> M.Map HoleId IntX -> M.Map HoleId ColX -> Either String ()
+validateFrames strict sc ints cols=do
+  let os=occurrences sc; ih=nub [ocHole o | o<-os,ocType o==HInt]; ch=nub [ocHole o | o<-os,ocType o==HColour]
+  if any (`M.member` cols) ih || any (`M.member` ints) ch || any (not . (`M.member` ints)) ih || any (not . (`M.member` cols)) ch
+    then Left "E51 typed hole scope conflict" else Right ()
+  mapM_ (check os) ih
+  where
+    check os h=
+      let uses=[o | o<-os,ocHole o==h,ocType o==HInt]
+          root=head uses
+          e=ints M.! h
+          f=holeFrame HInt (ocPath root)
+          ok=if strict then strictFrame f e && length (nub (map (structuralKey sc) uses))==1 else maybe False (compatibleFrame f) (frameOfIntX e)
+      in if ok then Right () else Left ("E51 illegal frame or coupling at ?"++show h++" "++ocPath root)
 boundProgramKind :: BoundOutputProgram -> String
 boundProgramKind p=case bopBody p of SkeletonBody{}->"bound_output_skeleton"; MapBody{}->"input_object_map"
 
@@ -196,17 +216,19 @@ data BindConfig = BindConfig
   , bcSkeletonAlternatives :: Int -- E4 alternative skeletons tried after the best one
   , bcMapBudget :: Int            -- map programs rendered (each = all training cases)
   , bcAddRange :: Int             -- |k| of XAdd
+  , bcStructuralHoles :: Bool, bcJointReferents :: Bool, bcStructuralPrior :: Bool, bcMapSafePrune :: Bool
   } deriving (Eq,Show)
 bindOff, bindOn :: BindConfig
-bindOff=BindConfig False False False True True True 20000 2 6 3000 3
-bindOn=BindConfig True False False True True True 20000 2 6 3000 3
+bindOff=BindConfig False False False True True True 20000 2 6 3000 3 False False False False
+bindOn=BindConfig True False False True True True 20000 2 6 3000 3 False False False False
 
 data BindStatus = InputProgramTrainExact | InputBindingsComplete | UnboundHole | InputFeatureUnavailable | BindingConflict | RenderInvalid | RenderedNoFit | BudgetTruncated | OutputStructureUnavailable | NotAttempted deriving (Eq,Show)
 data HoleBinding = HoleBinding { hbHole :: HoleId, hbType :: HoleType, hbFrame :: Frame, hbRole :: String, hbObserved :: [(Int,Int)], hbChosen :: Maybe String, hbAlternatives :: [String], hbEvaluated :: Int, hbPrechecked :: Int, hbStatus :: String, hbInputValues :: [(Int,Either String Int)] } deriving (Eq,Show)
 data BindResult = BindResult
   { brStatus :: BindStatus, brReason :: String, brProgram :: Maybe BoundOutputProgram, brHoles :: [HoleBinding], brSkeletonTried :: Int, brSkeletonIndex :: Maybe Int
   , brRender :: [(Int,Bool)], brEvaluations :: Int, brPrechecked :: Int, brCandidatesGenerated :: Int, brTruncated :: Bool, brLifts :: [LiftWitness], brConflicts :: [String]
-  , brMap :: Maybe MapFit, brSkeletonStatus :: String, brSkeletonBinding :: Maybe BindStatus } deriving (Eq,Show)
+  , brMap :: Maybe MapFit, brSkeletonStatus :: String, brSkeletonBinding :: Maybe BindStatus
+  , brE51 :: String, brJointPartials :: Int, brJointPrograms :: Int } deriving (Eq,Show)
 
 -- Selector precheck: a (view, selector) that is not unique on some input invalidates every attribute candidate at once.
 selectorValid :: [InputCtx] -> ViewId -> ObjSel -> Bool
@@ -242,7 +264,62 @@ colCandidates cfg ctxs ys=
       ordered=if bcConstantFirst cfg then consts++sortOn colXCost atoms else sortOn colXCost atoms++consts
   in (ordered,pre)
 
--- Fit one hole: the first candidate whose input-side value equals the observed column on every case.
+-- E51 never treats a coordinate as a local shape bound without a relative
+-- expression. Literals are context typed. The original E5 branch is retained.
+strictFrame :: Frame -> IntX -> Bool
+strictFrame _ (XConst _)=True
+strictFrame f e=case strictIntFrame e of
+  Just g | f==g->True
+  Just FCount->f `elem` [FCount,FLenX,FLenY]
+  _->False
+
+-- The E5 compatibility interpreter remains unchanged. Strict candidates must
+-- type-check EVERY operand, including inside parity, before evaluation.
+-- A length minus an absolute position has no geometric result frame.
+strictIntFrame :: IntX -> Maybe Frame
+strictIntFrame e=case e of
+  XAdd a _->strictIntFrame a
+  XMod2 a->strictIntFrame a >> Just FCount
+  XSub a b->do
+    fa<-strictIntFrame a; fb<-strictIntFrame b
+    case (fa,fb) of
+      (FLenX,FX)->Nothing
+      (FLenY,FY)->Nothing
+      _->frameOfIntX (XSub a b)
+  _->frameOfIntX e
+
+intDependencies :: IntX -> [String]
+intDependencies e=case e of
+  XObj v s _->[show (v,s)]; XRegion v s _->[show (v,s)]
+  XAdd a _->intDependencies a; XSub a b->nub (intDependencies a++intDependencies b); XMod2 a->intDependencies a
+  _->[]
+colDependencies :: ColX -> [String]
+colDependencies e=case e of KObj v s->[show (v,s)]; KBackground v->[show v++"/background"]; _->[]
+
+-- Expose one best AST for every dependency source before filling with further
+-- ASTs. Equal value signatures never collapse an intensional alternative.
+diversify :: (Eq a,Ord k) => (a -> k) -> (a -> Int) -> [a] -> [a]
+diversify deps cost xs=nub (nubBy (\a b->deps a==deps b) ordered++ordered)
+  where ordered=sortOn cost xs
+
+intNodes :: IntX -> [IntX]
+intNodes e=e:case e of XAdd a _->intNodes a; XSub a b->intNodes a++intNodes b; XMod2 a->intNodes a; _->[]
+nodeCost :: IntX -> Int
+nodeCost e=case e of XAdd{}->1; XSub{}->1; XMod2{}->1; _->intXCost e
+
+-- Fixed integer weights, frozen before heldout scoring. The selector affinity
+-- is a soft dependency prior, not a claim of causal identification.
+jointCost :: Bool -> SceneT -> [HoleInfo] -> M.Map HoleId IntX -> M.Map HoleId ColX -> [(String,Int)]
+jointCost prior sc hs ints cols=
+  [("scene",templateCost sc),("unique_input_dag",sum (map nodeCost (nub (concatMap intNodes (M.elems ints))))+sum (map colXCost (nub (M.elems cols))))
+  ,("selectors",length (nub (concatMap intDependencies (M.elems ints)++concatMap colDependencies (M.elems cols))))
+  ,("frame_conversions",if prior then 12*length [() | h<-hs,Just e<-[M.lookup (hiId h) ints],not (strictFrame (holeFrame (hiType h) (hiRole h)) e)] else 0)
+  ,("cross_role_reads",if prior then 6*sum [length [d | d<-intDependencies e,not (d `elem` anchors role)] | h<-hs,let role=takeWhile (/='/') (hiRole h),Just e<-[M.lookup (hiId h) ints],not (null (anchors role))] else 0)
+  ,("unjustified_coupling",if prior then 8*sum [max 0 (length (nub [structuralKey sc o | o<-occurrences sc,ocHole o==hiId h])-1) | h<-hs] else 0)]
+  where
+    anchors role=nub [d | h<-hs,takeWhile (/='/') (hiRole h)==role,any (`isSuffixOf` hiRole h) ["/x","/y"],Just e<-[M.lookup (hiId h) ints],d<-intDependencies e]
+
+-- Fit one hole. E5 uses FirstFit; E51 retains a diverse bounded frontier.
 fitHole :: BindConfig -> [InputCtx] -> HoleInfo -> (Either (Maybe IntX,[IntX]) (Maybe ColX,[ColX]),Int,Int,Int,Bool)   -- (result, evaluated, prechecked, generated, truncated)
 fitHole cfg ctxs h=
   let ys=map snd (hiValues h)
@@ -252,18 +329,23 @@ fitHole cfg ctxs h=
        HInt->
          let (cands,pre)=intCandidates cfg ctxs frame ys
              tryC c=and [evalIntX ctx c==Right y | (ctx,y)<-zip ctxs ys]
+             cap=if bcJointReferents cfg then 24 else 2+bcAlternativeBindings cfg
+             quota=if bcJointReferents cfg then min budget 2048 else 0
              scan n acc [] _=(acc,n,False)
              scan n acc (c:cs) remaining
                | n>=budget = (acc,n,True)
-               | tryC c = if length acc>=1+bcAlternativeBindings cfg then (acc++[c],n+1,False) else scan (n+1) (acc++[c]) cs (remaining-1)
+               | bcJointReferents cfg && n>=quota && length acc>=cap = (acc,n,True)
+               | bcStructuralHoles cfg && not (strictFrame frame c) = scan (n+1) acc cs (remaining-1)
+               | tryC c = if not (bcJointReferents cfg) && length acc>=1+bcAlternativeBindings cfg then (acc++[c],n+1,False) else scan (n+1) (acc++[c]) cs (remaining-1)
                | otherwise = scan (n+1) acc cs (remaining-1)
              (fitsC,evals,trunc)=scan 0 [] cands (length cands)
-         in (Left (listToMaybe fitsC,drop 1 fitsC),evals,pre,length cands,trunc && null fitsC)
+             diverse=if bcJointReferents cfg then take 24 (diversify intDependencies intXCost fitsC) else fitsC
+         in (Left (listToMaybe diverse,drop 1 diverse),evals,pre,length cands,if bcJointReferents cfg then trunc else trunc && null fitsC)
        HColour->
          let (cands,pre)=colCandidates cfg ctxs ys
              tryC c=and [evalColX ctx c==Right y | (ctx,y)<-zip ctxs ys]
              scan n acc [] =(acc,n,False)
-             scan n acc (c:cs) | n>=budget=(acc,n,True) | tryC c=if length acc>=1+bcAlternativeBindings cfg then (acc++[c],n+1,False) else scan (n+1) (acc++[c]) cs | otherwise=scan (n+1) acc cs
+             scan n acc (c:cs) | n>=budget=(acc,n,True) | tryC c=if not (bcJointReferents cfg) && length acc>=1+bcAlternativeBindings cfg then (acc++[c],n+1,False) else scan (n+1) (acc++[c]) cs | otherwise=scan (n+1) acc cs
              (fitsC,evals,trunc)=scan 0 [] cands
          in (Right (listToMaybe fitsC,drop 1 fitsC),evals,pre,length cands,trunc && null fitsC)
 
@@ -278,7 +360,29 @@ bindOne :: BindConfig -> [(Grid,Grid)] -> [InputCtx] -> Int -> Skeleton -> BindR
 bindOne cfg pairs ctxs idx sk=
   let holes=skHoles sk
       conflicts=inputConflicts (map fst pairs) sk
-      results=[(h,fitHole cfg ctxs h) | h<-holes]
+      rawResults=[(h,fitHole cfg ctxs h) | h<-holes]
+      fronts=[[(hiId h,Left c) | c<-maybe [] (:[]) chosen++alts] | (h,(Left (chosen,alts),_,_,_,_))<-rawResults]
+             ++[[(hiId h,Right c) | c<-maybe [] (:[]) chosen++alts] | (h,(Right (chosen,alts),_,_,_,_))<-rawResults]
+      toMaps entries=(M.fromList [(h,e) | (h,Left e)<-entries],M.fromList [(h,e) | (h,Right e)<-entries])
+      score entries=let (is,cs)=toMaps entries in sum (map snd (jointCost (bcStructuralPrior cfg) (skScene sk) holes is cs))
+      -- Beam search, 32 partial assignments per layer. No admissible-bound or
+      -- global optimum claim; the first legacy joint assignment gets exposure.
+      expand (states,visited,deferred) options=
+        let next=[st++[op] | st<-states,op<-options]; best=take 32 (sortOn (\e->(score e,show e)) next)
+        in (best,visited+length next,deferred+max 0 (length next-length best))
+      (beam,partials,deferred)=foldl' expand ([[]],0,0) fronts
+      legacyEntries=[head fs | fs<-fronts,not (null fs)]
+      assignments=if bcJointReferents cfg then nub (legacyEntries:beam) else [legacyEntries]
+      makeProgram entries=let (is,cs)=toMaps entries in BoundOutputProgram (SkeletonBody (skScene sk) is cs) (stableHash (show (canonicalScene (skScene sk)))) ((if bcStructuralHoles cfg then "E51/strict" else "E51/compatibility")++" skeleton #"++show idx++"; bounded joint referents; input only")
+      complete entries=length entries==length holes
+      replay entries=complete entries && all (\(x,y)->runBoundOutputProgram (makeProgram entries) x==Right y) pairs
+      feasible=if bcJointReferents cfg then filter replay assignments else []
+      selected=if bcJointReferents cfg then case sortOn (\e->(score e,show e)) feasible of (x:_)->x; []->legacyEntries else legacyEntries
+      (selectedInts,selectedCols)=toMaps selected
+      results=[(h,(choose h r,ev,pre,gen,tr)) | (h,(r,ev,pre,gen,tr))<-rawResults]
+      choose h r=case r of
+        Left (c,alts)->let allC=maybe [] (:[]) c++alts; pick=M.lookup (hiId h) selectedInts in Left (pick,[e | e<-allC,Just e/=pick])
+        Right (c,alts)->let allC=maybe [] (:[]) c++alts; pick=M.lookup (hiId h) selectedCols in Right (pick,[e | e<-allC,Just e/=pick])
       hb (h,(r,ev,pre,gen,tr))=
         let frame=holeFrame (hiType h) (hiRole h)
             (chosenT,altsT,status)=case r of
@@ -296,7 +400,7 @@ bindOne cfg pairs ctxs idx sk=
       cols=M.fromList [(hiId h,c) | (h,(Right (Just c,_),_,_,_,_))<-results]
       evals=sum [ev | (_,(_,ev,_,_,_))<-results]; pre=sum [p | (_,(_,_,p,_,_))<-results]; gen=sum [g | (_,(_,_,_,g,_))<-results]; trunc=or [t | (_,(_,_,_,_,t))<-results]
       allBound=length holes==M.size ints+M.size cols
-      prog=BoundOutputProgram (SkeletonBody (skScene sk) ints cols) (stableHash (show (canonicalScene (skScene sk)))) ("E4 skeleton #"++show idx++" bound by E5-A typed input expressions; "++e5BindVersion)
+      prog=if bcStructuralHoles cfg || bcJointReferents cfg || bcMapSafePrune cfg then makeProgram selected else BoundOutputProgram (SkeletonBody (skScene sk) ints cols) (stableHash (show (canonicalScene (skScene sk)))) ("E4 skeleton #"++show idx++" bound by E5-A typed input expressions; "++e5BindVersion)
       renders=[(k,timedForce "e5_render" (either length (length . rows)) (runBoundOutputProgram prog x)) | (k,(x,_))<-zip [0..] pairs]
       ok=[(k,either (const False) (==y) r) | ((k,r),(_,y))<-zip renders pairs]
       lifts=if bcMinimalLift cfg then liftChain sk else []
@@ -316,7 +420,20 @@ bindOne cfg pairs ctxs idx sk=
         RenderedNoFit->"bound program renders but differs from the target on case(s) "++show [k | (k,False)<-ok]
         _->""
       noFit r=case r of Left (Nothing,_)->True; Right (Nothing,_)->True; _->False
-  in BindResult status reason (if allBound then Just prog else Nothing) hbs 1 (Just idx) ok evals pre gen trunc lifts conflicts Nothing "" Nothing
+      e51=jobj [("structural_holes",jbool (bcStructuralHoles cfg)),("joint_referents",jbool (bcJointReferents cfg)),("structural_prior",jbool (bcStructuralPrior cfg)),("map_safe_prune",jbool (bcMapSafePrune cfg))
+        ,("incremental_lift",jstr "NotImplemented"),("lazy_shape",jstr "NotImplemented"),("hole_provenance",couplingJSON sk)
+        ,("output_observation_reconstruction",jarr [jobj [("case",show k),("exact",jbool (fmap rdGrid (renderScene (skScene sk) b)==Right y))] | ((k,b),(_,y))<-zip (skBindings sk) pairs])
+        ,("algorithm",jstr "diverse per-hole AST frontier, beam width 32; legacy first assignment exposure; bounded visited-prefix optimum only")
+        ,("joint_partials_visited",show (if bcJointReferents cfg then partials else 0)),("joint_deferred",show (if bcJointReferents cfg then deferred else 0)),("joint_programs_exposed",show (length assignments)),("joint_complete_programs_validated",show (if bcJointReferents cfg then length (filter complete assignments) else if allBound then 1 else 0))
+        ,("binding_evaluation_unit",jstr "candidate visits including strict-frame rejects; exact signature-evaluator invocation count not separately instrumented")
+        ,("candidate_status",jstr (if trunc || deferred>0 then "BudgetTruncated/BoundedBest" else "BoundedBest"))
+        ,("selected_cost",jobj [(k,show v) | (k,v)<-jointCost (bcStructuralPrior cfg) (skScene sk) holes selectedInts selectedCols])
+        ,("first_fit_program",boundProgramJSON (makeProgram legacyEntries))
+        ,("feasible_alternatives",jarr [jobj [("program",boundProgramJSON (makeProgram e)),("cost",show (score e))] | e<-take 3 (sortOn score feasible)])
+        ,("referent_frontier",jarr [jobj [("hole",show (hiId h)),("train_signature",jarr [show v | (_,v)<-hiValues h]),("candidates",case r of
+             Left (c,alts)->jarr [jobj [("expr_ast",intXJSON e),("frame",jstr (show (frameOfIntX e))),("dependencies",jarr (map jstr (intDependencies e))),("cost",show (intXCost e))] | e<-maybe [] (:[]) c++alts]
+             Right (c,alts)->jarr [jobj [("expr_ast",colXJSON e),("frame",jstr "Colour"),("dependencies",jarr (map jstr (colDependencies e))),("cost",show (colXCost e))] | e<-maybe [] (:[]) c++alts])] | (h,(r,_,_,_,_))<-rawResults])]
+  in BindResult status reason (if allBound then Just prog else Nothing) hbs 1 (Just idx) ok evals pre gen trunc lifts conflicts Nothing "" Nothing (if bcStructuralHoles cfg || bcJointReferents cfg || bcMapSafePrune cfg then e51 else "null") (if bcJointReferents cfg then partials else 0) (if bcJointReferents cfg then length (filter complete assignments) else 0)
 
 -- Try the best E4 skeleton, then its alternatives (bounded): the first InputProgramTrainExact wins.
 bindSkeleton :: BindConfig -> [(Grid,Grid)] -> InduceResult -> BindResult
@@ -325,14 +442,30 @@ bindSkeleton cfg pairs ir=
       prep=if bcConstantFirst cfg then id else liftAllLiterals (length pairs)
       -- the same (scene, observed columns) can come from several E4 view assignments: bind each distinct one once
       sameSk a b=canonicalScene (skScene a)==canonicalScene (skScene b) && skBindings a==skBindings b
-      skels=map prep (take (1+bcSkeletonAlternatives cfg) (nubBy sameSk (maybe [] (:[]) (irBest ir)++irAlternatives ir)))
-      results=[bindOne cfg pairs ctxs i sk | (i,sk)<-zip [0..] skels]
-      agg r rs=r {brSkeletonTried=length rs,brEvaluations=sum (map brEvaluations rs),brPrechecked=sum (map brPrechecked rs),brCandidatesGenerated=sum (map brCandidatesGenerated rs)}
+      originals=map prep (take (1+bcSkeletonAlternatives cfg) (nubBy sameSk (maybe [] (:[]) (irBest ir)++irAlternatives ir)))
+      skels=if bcStructuralHoles cfg then concat [[splitSkeleton sk,sk] | sk<-originals] else originals
+      results=[bindOne cfg {bcStructuralHoles=bcStructuralHoles cfg && even i} pairs ctxs i sk | (i,sk)<-zip [0..] skels]
+      agg r rs=r {brSkeletonTried=length rs,brEvaluations=sum (map brEvaluations rs),brPrechecked=sum (map brPrechecked rs),brCandidatesGenerated=sum (map brCandidatesGenerated rs),brJointPartials=sum (map brJointPartials rs),brJointPrograms=sum (map brJointPrograms rs)
+        ,brE51=if brE51 r=="null" then "null" else let i=maybe 0 id (brSkeletonIndex r); original=originals!!(if bcStructuralHoles cfg then i `div` 2 else i)
+          in init (brE51 r)++",\"original_hole_provenance\":"++couplingJSON original++",\"original_skeleton\":"++skeletonJSON original++",\"selected_skeleton\":"++skeletonJSON (skels!!i)
+             ++",\"compatibility_scheduling_penalty\":"++show (if bcStructuralHoles cfg && bcStructuralPrior cfg && odd i then 64::Int else 0)
+             ++",\"structural_splits_enabled\":"++jbool (bcStructuralHoles cfg)
+             ++",\"split_candidates_retained\":"++show (if bcStructuralHoles cfg then length originals else 0)
+             ++",\"branch_statuses\":"++jarr [jobj [("skeleton_index",jmaybe show (brSkeletonIndex x)),("status",jstr (show (brStatus x))),("evaluations",show (brEvaluations x)),("truncated",jbool (brTruncated x))] | x<-rs]++"}"}
   in case skels of
-       []->BindResult OutputStructureUnavailable ("no E4 skeleton to bind ("++show (irStatus ir)++")") Nothing [] 0 Nothing [] 0 0 0 False [] [] Nothing "" Nothing
-       _->case [r | r<-results, brStatus r==InputProgramTrainExact] of
+       []->BindResult OutputStructureUnavailable ("no E4 skeleton to bind ("++show (irStatus ir)++")") Nothing [] 0 Nothing [] 0 0 0 False [] [] Nothing "" Nothing "null" 0 0
+       _ | bcJointReferents cfg->case sortOn resultCost [r | r<-results,brStatus r==InputProgramTrainExact] of
+             (r:_)->agg r results
+             []->agg (head results) results
+         | otherwise->case [r | r<-results, brStatus r==InputProgramTrainExact] of
             (r:_)->agg r (takeWhile (\x->brStatus x/=InputProgramTrainExact) results++[r])
             []->agg (head results) results
+  where
+    resultCost r=case (brSkeletonIndex r,brProgram r) of
+      (Just i,Just p)->case bopBody p of
+        SkeletonBody sc is cs->sum (map snd (jointCost (bcStructuralPrior cfg) sc [HoleInfo (hbHole h) (hbType h) (hbRole h) (hbObserved h) [] 1 "OutputObserved" "" | h<-brHoles r] is cs)) + if bcStructuralHoles cfg && bcStructuralPrior cfg && odd i then 64 else 0
+        _->maxBound
+      _->maxBound
 
 -- Task-level entry: E5-A (typed binding of the E4 skeleton) first; when it is
 -- not train-exact and E5-B is enabled, the one-layer Map constructions over the
@@ -340,10 +473,10 @@ bindSkeleton cfg pairs ir=
 -- diagnostics (brHoles etc.) for the report.
 bindTask :: BindConfig -> [(Grid,Grid)] -> InduceResult -> BindResult
 bindTask cfg pairs ir=
-  let a=bindSkeleton cfg pairs ir
+  let a=timedForce "e51_joint_bind" (\r->brEvaluations r+brJointPartials r+brJointPrograms r) (bindSkeleton cfg pairs ir)
       a'=a {brSkeletonStatus=show (irStatus ir),brSkeletonBinding=Just (brStatus a)}
   in if brStatus a==InputProgramTrainExact || not (bcMapEnabled cfg) then a' else
-       let mf=fitMap (bcMapBudget cfg) (bcAlternativeBindings cfg) pairs
+       let mf=fitMapWith (bcMapSafePrune cfg) (bcMapBudget cfg) (bcAlternativeBindings cfg) pairs
        in case mfProgram mf of
             Just mp->a' {brStatus=InputProgramTrainExact,brReason="E5-B: "++mfReason mf++" (E5-A: "++bindStatusText (brStatus a)++")"
                         ,brProgram=Just (BoundOutputProgram (MapBody mp) (stableHash (show mp)) ("E5-B one-layer Map over input objects; "++mapVersion))
@@ -437,6 +570,7 @@ liftWitnessJSON w=jobj [("counterexample_case",show (lwCase w)),("hole",show (lw
 
 bindResultJSON :: BindResult -> String
 bindResultJSON r=jobj [("status",jstr (show (brStatus r))),("reason",jstr (brReason r)),("prediction_ready",jbool (brStatus r==InputProgramTrainExact))
+  ,("e51",brE51 r)
   ,("program",jmaybe boundProgramJSON (brProgram r)),("skeletons_tried",show (brSkeletonTried r)),("skeleton_index",jmaybe show (brSkeletonIndex r))
   ,("holes",jarr [jobj [("hole",show (hbHole h)),("type",jstr (show (hbType h))),("frame",jstr (show (hbFrame h))),("role",jstr (hbRole h)),("observed",jarr [jobj [("case_index",show c),("value",show v)] | (c,v)<-hbObserved h])
       ,("binding",jmaybe jstr (hbChosen h)),("alternatives",jarr (map jstr (hbAlternatives h))),("input_values",jarr [jobj [("case_index",show c),("value",either (\e->jobj [("error",jstr e)]) show v)] | (c,v)<-hbInputValues h])
@@ -446,4 +580,5 @@ bindResultJSON r=jobj [("status",jstr (show (brStatus r))),("reason",jstr (brRea
   ,("minimal_lift",jarr (map liftWitnessJSON (brLifts r))),("conflicts",jarr (map jstr (brConflicts r)))
   ,("skeleton_status",jstr (brSkeletonStatus r)),("skeleton_binding_status",jmaybe (jstr . show) (brSkeletonBinding r)),("map",jmaybe mapFitJSON (brMap r))
   ,("program_kind",jstr (maybe "none" boundProgramKind (brProgram r)))
+  ,("binding_work",show (brEvaluations r)),("joint_partials_all_skeletons",show (brJointPartials r)),("joint_programs_all_skeletons",show (brJointPrograms r))
   ,("note",jstr "observed values were the fitting target only; the program is executed with the input grid alone")]

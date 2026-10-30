@@ -1,5 +1,8 @@
 # LATIS 单 IO 搜索诊断器：实现与验收报告
 
+<!-- artifact-cleanup-20261030 -->
+> 2026-10-30 清理说明：本阶段的旧失败搜索原始详情与日志已清理，汇总、成功记录和快照保留；原始记录全量重算命令不再保证可用。详见[清理记录](../cleanup/LATIS_ARTIFACT_CLEANUP_20261030.md)。
+
 所有数字来自 `results/trace_io/validation/*.json` 与 `results/trace_io/examples/*`，由 `python -I test/TraceIOValidation.py` 重新生成（9 项全部通过，`validation_summary.json`）。最终 binary `build/latis-trace-io.exe` SHA256 `298c23fa97c82a06e5f5015cb3c0e0a3ccaeb75e257e58ac0a89f112f9ff0aa4`；对照基线是 `results/stage_d_plus/dplus-20261026-v2`（binary `da1f18a7…`），该批次没有被写入。
 
 ## 1. D+ 已有能力与本轮补充

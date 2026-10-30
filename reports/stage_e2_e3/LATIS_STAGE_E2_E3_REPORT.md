@@ -1,5 +1,8 @@
 # LATIS Stage E2–E3 实测报告
 
+<!-- artifact-cleanup-20261030 -->
+> 2026-10-30 清理说明：本阶段的旧失败搜索原始详情与日志已清理，汇总、成功记录和快照保留；原始记录全量重算命令不再保证可用。详见[清理记录](../cleanup/LATIS_ARTIFACT_CLEANUP_20261030.md)。
+
 设计见 [LATIS_STAGE_E2_E3.md](../../docs/LATIS_STAGE_E2_E3.md)，审计见 [LATIS_STAGE_E2_E3_AUDIT.md](../../docs/audit/LATIS_STAGE_E2_E3_AUDIT.md)。本报告中的每个数字都可由 `results/stage_e2_e3/e23-20261027-main/` 下的原始记录重算（`python -I scripts/report_stage_e2_e3.py --out results/stage_e2_e3/e23-20261027-main` 打印全部表格并写 `report_digest.json`）。
 
 ## 0. 运行信息

@@ -1,5 +1,8 @@
 # LATIS 阶段 D：P0 验收与实验报告
 
+<!-- artifact-cleanup-20261030 -->
+> 2026-10-30 清理说明：本阶段的旧失败搜索原始详情与日志已清理，汇总、成功记录和快照保留；原始记录全量重算命令不再保证可用。详见[清理记录](../cleanup/LATIS_ARTIFACT_CLEANUP_20261030.md)。
+
 本报告替代第一轮部分实现报告。完整有界实现、测试及要求的八配置实验已运行并审计；不宣称全 DSL 完备性或真实 ARC 泛化准确率。原始结果在 `results/stage_d/full_p0/arc/tasks`，机制逐项 JSON/trace 在 `full_p0/mechanism`，推导图在 `full_p0/mechanism_graphs`。第一轮原始数据保留。
 
 ## 1. P0 A–F 完成情况

@@ -244,7 +244,7 @@ main=do
   let arcExpected=[("1c786137","CropRegion[Region <- UniqueSmallestContent] @ LegacyView(Color0,4-connected encoder)"),("2dc579da","CropRegion[Region <- UniqueContentWithObjects] @ BackgroundView(UniqueMostFrequentColor)")
                   ,("5582e5ca","PreserveExcept(ClearRegion)[Region <- Root] @ BackgroundView(UniqueMostFrequentColor)"),("d9fac9be","CropRegion[Region <- UniqueContentWithObjectCount(1)] @ LegacyView(Color0,4-connected encoder)")]
   arcRows<-forM arcExpected $ \(tid,expected)->do
-    let path="data/arc1-training/"++tid++".json"
+    let path="results/stage_e4/e4-20261029-final/train_only/"++tid++".json"
     exists<-doesFileExist path
     if not exists then putStrLn ("SKIP "++tid++" (data file missing)") >> pure (tid,[]) else do
       task<-either error id <$> loadTask path
