@@ -17,7 +17,7 @@
 --                executor never falls back to a default on any of them.
 module Synthesis.Collection.Construct.Types
   ( ObjectRef(..), refIndex, SceneObj(..), objArea, objWidth, objHeight, objRight, objBottom, objMin, objMax
-  , Appearance(..), appearanceOf, Bag, bagOf, bagText, bagJSON, bagSize
+  , Appearance(..), appearanceOf, Bag, bagOf, bagText, bagJSON, bagSummaryJSON, bagSize
   , InputScene(..), sceneObjects
   , ConstructError(..), errorKind, errorText
   , Axis(..), axisText, otherAxis
@@ -62,6 +62,9 @@ bagText :: Bag -> String
 bagText b=unwords [ "colour"++show (apColour a)++"x"++show (S.size (apMask a))++"px*"++show n | (a,n)<-M.toList b]
 bagJSON :: Bag -> String
 bagJSON b=jarr [jobj [("colour",show (apColour a)),("pixels",show (S.size (apMask a))),("mask",jarr [jarr [show x,show y] | Coord x y<-S.toList (apMask a)]),("multiplicity",show n)] | (a,n)<-M.toList b]
+-- compact form (no mask cells): colour, pixel count, bbox and multiplicity
+bagSummaryJSON :: Bag -> String
+bagSummaryJSON b=jarr [jobj [("colour",show (apColour a)),("pixels",show (S.size (apMask a))),("w",show (1+maximum (0:[x | Coord x _<-S.toList (apMask a)]))),("h",show (1+maximum (0:[y | Coord _ y<-S.toList (apMask a)]))),("multiplicity",show n)] | (a,n)<-M.toList b]
 
 data InputScene = InputScene { isView :: ViewId, isCanvas :: Dimensions, isBackground :: Maybe Int, isObjects :: M.Map ObjectRef SceneObj } deriving (Eq,Show)
 sceneObjects :: InputScene -> [SceneObj]

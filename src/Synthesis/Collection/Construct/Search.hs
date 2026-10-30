@@ -20,13 +20,16 @@
 -- Every complete candidate is executed on every training input through the
 -- same executor that predicts (Program.runConstructEnv); only  Render == O_j
 -- for all j  makes it ConstructTrainExact.  Prefix rejections are counted
--- separately from executed programs.  Two families are implemented
--- (GroupPreserve+Pack, SelectUnique+Place); MapEach+Construct, GroupPreserve+
--- Transform and Compose are reported as NotImplemented families, never as
--- exhausted ones.  Scheduling between the implemented families is bounded
--- (GroupFirst / IndividualFirst / FairInterleave with a share cap) so that no
--- family starves.  The predicate partial order is used ONLY to propagate the
--- sound "empty selection on some case" fact along PROVEN edges.
+-- separately from executed programs.  The candidate streams are LAZY: only
+-- what the scheduler pulls is generated, counted and charged (a per-family
+-- prefix budget bounds the derivation work; the program budget bounds the
+-- executions).  Two families are implemented (GroupPreserve+Pack,
+-- SelectUnique+Place); MapEach+Construct, GroupPreserve+Transform and Compose
+-- are reported as NotImplemented families, never as exhausted ones.
+-- Scheduling between the implemented families is bounded (GroupFirst /
+-- IndividualFirst / FairInterleave with a share cap) so that no family
+-- starves.  The predicate partial order is used ONLY to propagate the sound
+-- "empty selection on some case" fact along PROVEN edges.
 module Synthesis.Collection.Construct.Search
   ( Schedule(..), ConstructConfig(..), constructOff, constructOn, ConstructStatus(..), statusTextF0, statusCodeF0
   , FamilyStats(..), SelectionRecord(..), Candidate(..), ConstructResult(..), searchConstruct, f0MetricNames, f0Metrics
@@ -34,7 +37,7 @@ module Synthesis.Collection.Construct.Search
 
 import Latent.Grid
 import Synthesis.Collection.Geometry.View (ViewId(..))
-import Synthesis.Collection.Geometry.Cover (Rect(..), pixelSetNormalize, boundsOfPixels, BoundsE(..))
+import Synthesis.Collection.Geometry.Cover (pixelSetNormalize, boundsOfPixels, BoundsE(..), Rect(..))
 import Synthesis.Collection.Output.MapConstruct (Component(..), ColourSpec(..))
 import Synthesis.Collection.Construct.Types
 import Synthesis.Collection.Construct.Scene
@@ -43,7 +46,7 @@ import Synthesis.Collection.Construct.Program
 import Synthesis.Collection.Diagnostics (timedForce)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import Data.List (sortOn, nub, sort, group, foldl')
+import Data.List (sortOn, nub, sort)
 import Data.Maybe (isJust, isNothing, listToMaybe)
 
 data Schedule = GroupFirst | IndividualFirst | FairInterleave deriving (Eq,Show)
@@ -56,6 +59,7 @@ data ConstructConfig = ConstructConfig
   , ccSetObservation :: Bool         -- group appearance evidence orders selections and proposes observed constants first
   , ccSemanticDAG :: Bool            -- proven predicate edges propagate the empty-selection fact
   , ccProgramBudget :: Int           -- complete programs executed per task (each = up to n training renders)
+  , ccPrefixBudget :: Int            -- prefix derivations (sound rejections) consumed per family before the family is cut
   , ccMaxGap :: Int                  -- literal gaps 0..ccMaxGap
   , ccMaxConjunctions :: Int         -- And(p,q) predicates appended to the base universe (entries)
   , ccAlternatives :: Int            -- train-exact programs recorded at most (cap)
@@ -63,7 +67,7 @@ data ConstructConfig = ConstructConfig
   , ccPrioritySlice :: Int           -- percent of the budget the priority family may spend before the other family gets its turn
   } deriving (Eq,Show)
 constructOff, constructOn :: ConstructConfig
-constructOff=ConstructConfig False False False GroupFirst True True True 2000 3 24 64 300 75
+constructOff=ConstructConfig False False False GroupFirst True True True 2000 20000 3 24 64 300 75
 constructOn=constructOff {ccEnabled=True,ccPreferConstruct=True}
 
 data ConstructStatus = ConstructTrainExact | NoFitInBoundedGrammar | BudgetTruncated | NoLegalView | NotAttempted deriving (Eq,Show)
@@ -73,10 +77,15 @@ statusCodeF0 :: ConstructStatus -> Int
 statusCodeF0 s=case s of ConstructTrainExact->1; NoFitInBoundedGrammar->2; BudgetTruncated->3; NoLegalView->4; NotAttempted->0
 
 data FamilyStats = FamilyStats
-  { fsFamily :: String, fsImplemented :: Bool, fsGenerated :: Int, fsEvaluated :: Int, fsPrefixRejected :: Int, fsFits :: Int
+  { fsFamily :: String, fsImplemented :: Bool
+  , fsGenerated :: Int               -- complete programs pulled by the scheduler (lazy streams: equal to the executed ones)
+  , fsEvaluated :: Int               -- complete programs executed on the training inputs
+  , fsPrefixRejected :: Int          -- sound prefix rejections consumed
+  , fsFits :: Int
   , fsFirstFit :: Maybe Int          -- family-local index among executed programs
   , fsFirstFitGlobal :: Maybe Int    -- global index among executed programs
-  , fsTruncated :: Bool, fsRejections :: M.Map String Int, fsDagPruned :: Int } deriving (Eq,Show)
+  , fsTruncated :: Bool              -- the family still had candidates when the program or prefix budget cut it (no fit found)
+  , fsRejections :: M.Map String Int, fsDagPruned :: Int } deriving (Eq,Show)
 
 data SelectionRecord = SelectionRecord
   { srView :: ViewId, srPred :: Pred, srCounts :: [Int], srBags :: [Bag], srGroupObserved :: Bool, srNonEmpty :: Bool
@@ -97,10 +106,12 @@ familyPack="GroupPreserve+Pack"
 familyPlace="SelectUnique+Place"
 notImplementedFamilies :: [String]
 notImplementedFamilies=["GroupPreserve+Transform","MapEach+Construct","Compose/MultiSource"]
+emptyStats :: String -> Bool -> FamilyStats
+emptyStats f impl=FamilyStats f impl 0 0 0 0 Nothing Nothing False M.empty 0
 
 -- ---------------------------------------------------------------- items and scheduling
 
-data Item = Eval Candidate | Reject String String   -- family, reason (a sound prefix rejection: no program with this prefix can be train-exact)
+data Item = Eval Candidate | Reject String String   -- family, "<Kind>[/<SubKind>]: detail" (a sound prefix rejection: no program with this prefix can be train-exact)
 
 data Acc = Acc { acEvaluated :: Int, acRenders :: Int, acFits :: [(Int,Candidate)], acStats :: M.Map String FamilyStats, acVisits :: [(Int,String,String)], acRejects :: [(String,String,String)] }
 
@@ -111,27 +122,29 @@ searchConstruct cfg pairs
   | not (ccEnabled cfg) || null pairs = empty NotAttempted "construct search disabled" []
   | null views = empty NoLegalView "no background view is applicable on every training input" []
   | otherwise =
-      let acc0=Acc 0 0 [] (M.fromList [(f,FamilyStats f True 0 0 0 0 Nothing Nothing False M.empty 0) | f<-[familyPack,familyPlace]]) [] []
-          final=timedForce "f0_search" acEvaluated (consume cfg pairs envs acc0 packItems placeItems)
+      let acc0=Acc 0 0 [] (M.fromList [(f,emptyStats f True) | f<-[familyPack,familyPlace]]) [] []
+          (final,packRest,placeRest)=timedForce "f0_search" (\(a,_,_)->acEvaluated a) (consume cfg pairs envs acc0 packItems placeItems)
           fits=reverse (acFits final)
-          truncated=acEvaluated final>=ccProgramBudget cfg && (moreEval packItems (acEvaluated final) || moreEval placeItems (acEvaluated final))
-          stats=[(acStats final M.! familyPack) {fsGenerated=length [() | Eval _<-packItems],fsPrefixRejected=length [() | Reject _ _<-packItems],fsDagPruned=dagPrunedCount,fsTruncated=truncated && familyLeft familyPack}
-                ,(acStats final M.! familyPlace) {fsGenerated=length [() | Eval _<-placeItems],fsPrefixRejected=length [() | Reject _ _<-placeItems],fsTruncated=truncated && familyLeft familyPlace}]
-                ++[FamilyStats f False 0 0 0 0 Nothing Nothing False M.empty 0 | f<-notImplementedFamilies]
-          familyLeft f=let n=fsEvaluated (acStats final M.! f) in n<length [() | Eval _<-(if f==familyPack then packItems else placeItems)]
+          statOf f=acStats final M.! f
+          -- a family is cut when candidates remain and no fit exists: by the program budget or by its prefix budget (forces at most one more stream element)
+          famTrunc f rest=null fits && not (null rest) && (acEvaluated final>=ccProgramBudget cfg || fsPrefixRejected (statOf f)>=ccPrefixBudget cfg)
+          stats=[(statOf familyPack) {fsGenerated=fsEvaluated (statOf familyPack),fsDagPruned=dagPrunedCount,fsTruncated=famTrunc familyPack packRest}
+                ,(statOf familyPlace) {fsGenerated=fsEvaluated (statOf familyPlace),fsTruncated=famTrunc familyPlace placeRest}]
+                ++[emptyStats f False | f<-notImplementedFamilies]
+          truncated=any fsTruncated stats
+          totalRejects=sum (map fsPrefixRejected stats)
           status | not (null fits) = ConstructTrainExact
                  | truncated = BudgetTruncated
                  | otherwise = NoFitInBoundedGrammar
           reason=case fits of
             ((i,c):_)->"complete "++caFamily c++" program #"++show i++" of "++show (acEvaluated final)++" executed renders every training output: "++programText (caProgram c)
-            []->if truncated then "program budget "++show (ccProgramBudget cfg)++" exhausted before a fit (prefix rejections "++show (totalRejects)++")"
+            []->if truncated then "budget cut before a fit (executed "++show (acEvaluated final)++"/"++show (ccProgramBudget cfg)++" programs, "++show totalRejects++" prefixes rejected, per-family prefix budget "++show (ccPrefixBudget cfg)++"; candidates remained)"
                 else "none of the "++show (acEvaluated final)++" executed complete programs of the two implemented families renders every training output ("++show totalRejects++" prefixes rejected by sound derivation; MapEach/Transform/Compose families NotImplemented)"
-          totalRejects=length [() | Reject _ _<-packItems]+length [() | Reject _ _<-placeItems]
-      in ConstructResult status reason (fmap (caProgram . snd) (listToMaybe fits)) fits stats (acEvaluated final) (length [() | Eval _<-packItems]+length [() | Eval _<-placeItems]) totalRejects (acRenders final) (length selections)
+      in ConstructResult status reason (fmap (caProgram . snd) (listToMaybe fits)) fits stats (acEvaluated final) (sum (map fsGenerated stats)) totalRejects (acRenders final) (length selections)
            truncated (fmap fst (listToMaybe fits)) (fmap (caFamily . snd) (listToMaybe fits)) views selections (length [s | s<-selections, srGroupObserved s]) (length [s | s<-selections, srNonEmpty s])
            edges dagPrunedCount (reverse (acVisits final)) (reverse (acRejects final)) cfg (length pairs)
   where
-    empty st why vs=ConstructResult st why Nothing [] [FamilyStats f (f `elem` [familyPack,familyPlace]) 0 0 0 0 Nothing Nothing False M.empty 0 | f<-[familyPack,familyPlace]++notImplementedFamilies] 0 0 0 0 0 False Nothing Nothing vs [] 0 0 [] 0 [] [] cfg (length pairs)
+    empty st why vs=ConstructResult st why Nothing [] ([emptyStats f True | f<-[familyPack,familyPlace]]++[emptyStats f False | f<-notImplementedFamilies]) 0 0 0 0 0 False Nothing Nothing vs [] 0 0 [] 0 [] [] cfg (length pairs)
     inputs=map fst pairs; outputs=map snd pairs
     envs=map (envFor Nothing) inputs
     views=legalViewsFor inputs
@@ -174,13 +187,15 @@ searchConstruct cfg pairs
     selectionOrder=sortOn (\s->(not (ccSetObservation cfg && srGroupObserved s),predCost (srPred s),viewIndex (srView s))) [s | s<-selections, isNothing (srDagPruned s)]
     viewIndex v=length (takeWhile (/=v) views)
     -- unique references available on every case (bounded, cheapest first): anchors of cross-object relations
-    refCands=take 16 (sortOn refCostOf [SelectUnique sel (FilterSet p (ExtractObjects v)) | s<-sortOn (\s->(predCost (srPred s),viewIndex (srView s))) selections, isNothing (srDagPruned s), let p=srPred s, let v=srView s, null (predAtoms p) || length (predAtoms p)==1, (sel,True)<-srUnique s])
+    refCands=take 16 (sortOn refCostOf [SelectUnique sel (FilterSet p (ExtractObjects v)) | s<-sortOn (\s->(predCost (srPred s),viewIndex (srView s))) selections, isNothing (srDagPruned s), let p=srPred s, let v=srView s, length (predAtoms p)==1, (sel,True)<-srUnique s])
     refCostOf (SelectUnique _ s)=setCostOf s
     setCostOf (ExtractObjects _)=1
     setCostOf (FilterSet q s)=predCost q+setCostOf s
     sourceOf s=case srPred s of PAll->ExtractObjects (srView s); p->FilterSet p (ExtractObjects (srView s))
     perCaseObjs s=[either (const []) snd (evalSet env (sourceOf s)) | env<-envs]
-    -- ---- Pack family
+    -- the structured sub-kind of an error ("AmbiguousAxis", "NoDisjointAxis", "AmbiguousOrder", ...): the message text up to the first colon
+    subKind e=takeWhile (/=':') (drop (length (errorKind e)+2) (errorText e))
+    -- ---- Pack family (lazy)
     packItems=concat [packFor s | s<-selectionOrder, srNonEmpty s]
     packFor s=
       let src=sourceOf s
@@ -210,9 +225,9 @@ searchConstruct cfg pairs
                                    , let perp=nub [objMin (otherAxis ax) o | o<-outs], length perp==1
                                    , let gs=nub [objMin ax b-objMax ax a-1 | (a,b)<-zip outs (drop 1 outs)], length gs<=1
                                    , let g=case gs of [x]->x; _->0, g>=0
-                                   , let ax0=objMin AX (head outs), let ay0=objMin AY (head outs) ]
+                                   , (first:_)<-[outs], let ax0=objMin AX first, let ay0=objMin AY first ]
       in case sequence perCase of
-           Just xs | not (null xs), length (nub (map fst xs))==1 -> Just (fst (head xs), if length (nub (map snd xs))==1 then Just (snd (head xs)) else Nothing)
+           Just xs@(x:_) | length (nub (map fst xs))==1 -> Just (fst x, if length (nub (map snd xs))==1 then Just (snd x) else Nothing)
            _->Nothing
     gapBranch s src axE axes ords g obsAnchor=
       let extents=[ let origins=packOrigins ax g (0,0) os in extentOf [S.map (\(Coord x y)->Coord (x+ox) (y+oy)) (pixelSetNormalize (soPixels o)) | (o,(ox,oy))<-origins] | (ax,os)<-zip axes ords ]
@@ -226,8 +241,7 @@ searchConstruct cfg pairs
           mk cv an=let placedPx=[ placedPixels ax g an os j | (j,(ax,os))<-zip [0::Int ..] (zip axes ords) ]
                    in case sequence placedPx of
                         Nothing->[Reject familyPack ("AnchorUnresolved: anchor "++show an++" cannot be resolved on every case")]
-                        Just pxs->concat [ [Eval (Candidate familyPack (mkConstructProgram prov (Pack src axE SortByMin (GapLiteral g) an AlignMin cv bg)) 0 ev) | bg<-bgs]++rj
-                                         | let (bgs,rj)=backgroundsFor familyPack pxs ]
+                        Just pxs->let (bgs,rj)=backgroundsFor familyPack pxs in [Eval (Candidate familyPack (mkConstructProgram prov (Pack src axE SortByMin (GapLiteral g) an AlignMin cv bg)) 0 ev) | bg<-bgs]++rj
           prov="F0 "++familyPack++"; "++show (ccSchedule cfg)++"; input only"
           ev=["GroupObserved" | srGroupObserved s]++["ObservedGap" | isJust obsAnchor]
       in tightReject++concat [mk TightBounds an | an<-tightAnchors]++asInputReject++concat [mk CanvasAsInput an | an<-asInputAnchors]
@@ -241,28 +255,27 @@ searchConstruct cfg pairs
     -- background candidates from the residual of every output outside the placed pixels (sound: the residual must be one colour)
     backgroundsFor fam pxs=
       let residual=[ nub [c | (p,c)<-cellsOf o, not (S.member p px)] | (o,px)<-zip outputs pxs ]
-          sceneBgs=[ either (const Nothing) isBackground (envScene env v) | env<-envs ]
-          v=LegacyView
+          sceneBgs=[ either (const Nothing) isBackground (envScene env LegacyView) | env<-envs ]
       in if any ((>1) . length) residual then ([],[Reject fam ("ResidualNotUniform: output cells outside the placed pixels carry several colours "++show (filter ((>1) . length) residual))])
          else let cs=nub (concat residual)
                   lits=case cs of [c]->[BgLiteral c]; []->[BgLiteral 0]; _->[]
                   fromView=[BgFromView | and [ maybe True (\b->null r || r==[b]) sb | (r,sb)<-zip residual sceneBgs ], all isJust sceneBgs]
               in (fromView++lits,[Reject fam ("BackgroundInconsistent: residual colours differ across cases "++show cs) | null lits && null fromView])
     cellsOf g=[(Coord x y,c) | (y,row)<-zip [0..] (rows g), (x,c)<-zip [0..] row]
-    -- ---- Place family
+    -- ---- Place family (lazy)
     placeItems=concat [placeFor s sel | s<-selectionOrder, (sel,True)<-srUnique s]
     placeFor s sel=
       let ref=SelectUnique sel (sourceOf s)
           objs=[either (const Nothing) (Just . snd) (evalRef env ref) | env<-envs]
       in case sequence objs of
            Nothing->[Reject familyPlace ("SelectionError/NotUnique: "++refText ref++" is not unique on every case")]
-           Just os->concat [compBranch s ref os comps | comps<-componentLists]
+           Just os->concat [compBranch ref os comps | comps<-componentLists]
     colourSpecs=SourceColour:[ConstColour c | c<-outColours]
     componentLists=
       let keep=[KeepSource c | c<-colourSpecs]; fills=[FillBBox k c | k<-[0,1], c<-colourSpecs]; shells=[ShellAround k c | k<-[1,2], c<-colourSpecs]; interiors=[FillInterior c | c<-colourSpecs]
       in [[k] | k<-keep]++[[f] | f<-fills]++[[sh] | sh<-shells]++[[i] | i<-interiors]
          ++[[k,sh] | k<-keep, sh<-shells]++[[k,i] | k<-keep, i<-interiors]++[[sh,i] | sh<-shells, i<-interiors]++[[k,sh,i] | k<-keep, sh<-shells, i<-interiors]
-    compBranch s ref os comps=
+    compBranch ref os comps=
       let parts=[placeComponents comps o | o<-os]
       in case [e | Left e<-parts] of
            (e:_)->[Reject familyPlace ("ComponentError: "++show comps++": "++errorText e)]
@@ -272,7 +285,7 @@ searchConstruct cfg pairs
                  extents=map (\px->extentOf [pixelSetNormalize px]) pxs
                  dims=[dimensions o | o<-outputs]
                  tightAnchors=let ds=nub [(gridWidth d-w,gridHeight d-h) | (d,(w,h))<-zip dims extents] in case ds of [(ax0,ay0)] | ax0>=0 && ay0>=0->[AnchorLiteral ax0 ay0]; _->[]
-                 tightReject=[Reject familyPlace ("TightBoundsDimsMismatch: output dims minus component extent is not one non-negative anchor") | null tightAnchors]
+                 tightReject=[Reject familyPlace "TightBoundsDimsMismatch: output dims minus component extent is not one non-negative anchor" | null tightAnchors]
                  asInputOk=and [dimensions i==dimensions o | (i,o)<-pairs]
                  keepOk=asInputOk && and [ all (\(p,c)->maybe False (==c) (lookup p (cellsOf o))) (concat [[(p,colour) | p<-S.toList px] | (_,colour,px)<-parts']) | (Right parts',o)<-zip parts outputs ]
                  asInputAnchors=if not asInputOk then [] else [AnchorKeepSource | keepOk]++[AnchorFromObject r | r<-refCands, r/=ref]
@@ -288,47 +301,47 @@ searchConstruct cfg pairs
                                Nothing->[Reject familyPlace ("AnchorUnresolved: anchor "++show an++" cannot be resolved on every case")]
                                Just ps->let (bgs,rj)=backgroundsFor familyPlace ps in [Eval (Candidate familyPlace (mkConstructProgram prov (Place ref comps an cv bg)) 0 ev) | bg<-bgs]++rj
              in tightReject++concat [mk TightBounds an | an<-tightAnchors]++[Reject familyPlace "CanvasDimsMismatch: CanvasAsInput needs output dims equal to input dims" | not asInputOk]++concat [mk CanvasAsInput an | an<-asInputAnchors]
-    -- the structured sub-kind of an error ("AmbiguousAxis", "NoDisjointAxis", "AmbiguousOrder", ...): the message text up to the first colon
-    subKind e=takeWhile (/=':') (drop (length (errorKind e)+2) (errorText e))
-    -- does a stream still hold executable candidates beyond the budget? (forces at most the next Eval)
-    moreEval items n=n>=ccProgramBudget cfg && any isEval items
-    isEval (Eval _)=True
-    isEval _=False
 
--- ---------------------------------------------------------------- consumer
+-- ---------------------------------------------------------------- consumer (pulls lazily; returns the untouched remainders)
 
-consume :: ConstructConfig -> [(Grid,Grid)] -> [Env] -> Acc -> [Item] -> [Item] -> Acc
+consume :: ConstructConfig -> [(Grid,Grid)] -> [Env] -> Acc -> [Item] -> [Item] -> (Acc,[Item],[Item])
 consume cfg pairs envs=go
   where
     budget=ccProgramBudget cfg
     slice=budget*ccPrioritySlice cfg `div` 100
     go acc packs places
-      | length (acFits acc)>=ccAlternatives cfg = acc
-      | acEvaluated acc>=budget = acc
+      | length (acFits acc)>=ccAlternatives cfg = (acc,packs,places)
+      | acEvaluated acc>=budget = (acc,packs,places)
       -- alternatives are collected inside a bounded window after the first fit, then the search stops
-      | not (null (acFits acc)) && acEvaluated acc-fst (last (acFits acc))>ccAlternativeWindow cfg = acc
+      | not (null (acFits acc)) && acEvaluated acc-fst (last (acFits acc))>ccAlternativeWindow cfg = (acc,packs,places)
       | otherwise = case pick acc packs places of
-          Nothing->acc
+          Nothing->(acc,packs,places)
           Just (Reject fam why,packs',places')->go (reject acc fam why) packs' places'
           Just (Eval c,packs',places')->go (evaluate acc c) packs' places'
     evals f acc=fsEvaluated (acStats acc M.! f)
+    prefixes f acc=fsPrefixRejected (acStats acc M.! f)
+    -- a family offers its next item only while it has one and its prefix budget is not spent
+    avail f acc items=not (null items) && prefixes f acc<ccPrefixBudget cfg
     pick acc packs places=
-      let packNext=listToMaybe packs; placeNext=listToMaybe places
-          fromPack=fmap (\i->(i,drop 1 packs,places)) packNext
-          fromPlace=fmap (\i->(i,packs,drop 1 places)) placeNext
+      let packOk=avail familyPack acc packs; placeOk=avail familyPlace acc places
+          fromPack=case packs of (i:rest)->Just (i,rest,places); []->Nothing
+          fromPlace=case places of (i:rest)->Just (i,packs,rest); []->Nothing
       in case ccSchedule cfg of
-           GroupFirst | isJust packNext && (evals familyPack acc<slice || isNothing placeNext)->fromPack
-                      | isJust placeNext && (evals familyPlace acc<slice || isNothing packNext)->fromPlace
-                      | isJust packNext->fromPack
-                      | otherwise->fromPlace
-           IndividualFirst | isJust placeNext && (evals familyPlace acc<slice || isNothing packNext)->fromPlace
-                           | isJust packNext && (evals familyPack acc<slice || isNothing placeNext)->fromPack
-                           | isJust placeNext->fromPlace
-                           | otherwise->fromPack
-           FairInterleave | isJust packNext && isJust placeNext->if evals familyPack acc<=evals familyPlace acc then fromPack else fromPlace
-                          | isJust packNext->fromPack
-                          | otherwise->fromPlace
-    reject acc fam why=acc {acStats=M.adjust (\f->f {fsRejections=M.insertWith (+) (prefixKind why) 1 (fsRejections f)}) fam (acStats acc), acRejects=keep32 (fam,"prefix",why) (acRejects acc)}
+           GroupFirst | packOk && (evals familyPack acc<slice || not placeOk)->fromPack
+                      | placeOk && (evals familyPlace acc<slice || not packOk)->fromPlace
+                      | packOk->fromPack
+                      | placeOk->fromPlace
+                      | otherwise->Nothing
+           IndividualFirst | placeOk && (evals familyPlace acc<slice || not packOk)->fromPlace
+                           | packOk && (evals familyPack acc<slice || not placeOk)->fromPack
+                           | placeOk->fromPlace
+                           | packOk->fromPack
+                           | otherwise->Nothing
+           FairInterleave | packOk && placeOk->if evals familyPack acc<=evals familyPlace acc then fromPack else fromPlace
+                          | packOk->fromPack
+                          | placeOk->fromPlace
+                          | otherwise->Nothing
+    reject acc fam why=acc {acStats=M.adjust (\f->f {fsPrefixRejected=fsPrefixRejected f+1,fsRejections=M.insertWith (+) (prefixKind why) 1 (fsRejections f)}) fam (acStats acc), acRejects=keep32 (fam,"prefix",why) (acRejects acc)}
     -- the first 32 samples are kept (the early structural rejections are the informative ones)
     keep32 x xs=if length xs<32 then x:xs else xs
     prefixKind why=takeWhile (\ch->ch/=':' && ch/=' ') why
@@ -350,14 +363,14 @@ consume cfg pairs envs=go
 -- ---------------------------------------------------------------- metrics
 
 f0MetricNames :: [String]
-f0MetricNames=words "f0_attempted f0_status_code f0_train_exact f0_generated f0_evaluated f0_prefix_rejected f0_renders f0_selection_evals f0_pack_generated f0_pack_evaluated f0_pack_fits f0_place_generated f0_place_evaluated f0_place_fits f0_first_fit_index f0_first_fit_family f0_observed_matches f0_executable_selectors f0_dag_edges f0_dag_pruned f0_budget_truncated f0_alternatives f0_program_kind f0_selected_after_old_failure f0_old_paths_skipped"
+f0MetricNames=words "f0_attempted f0_status_code f0_train_exact f0_generated f0_evaluated f0_prefix_rejected f0_renders f0_selection_evals f0_pack_generated f0_pack_evaluated f0_pack_fits f0_pack_prefix_rejected f0_place_generated f0_place_evaluated f0_place_fits f0_place_prefix_rejected f0_first_fit_index f0_first_fit_family f0_observed_matches f0_executable_selectors f0_dag_edges f0_dag_pruned f0_budget_truncated f0_alternatives f0_program_kind f0_selected_after_old_failure f0_old_paths_skipped"
 f0Metrics :: ConstructResult -> [(String,Int)]
 f0Metrics r=
-  let fam f=head ([x | x<-crFamilies r, fsFamily x==f]++[FamilyStats f False 0 0 0 0 Nothing Nothing False M.empty 0])
+  let fam f=head ([x | x<-crFamilies r, fsFamily x==f]++[emptyStats f False])
   in [("f0_attempted",1),("f0_status_code",statusCodeF0 (crStatus r)),("f0_train_exact",if crStatus r==ConstructTrainExact then 1 else 0)
      ,("f0_generated",crGenerated r),("f0_evaluated",crEvaluated r),("f0_prefix_rejected",crPrefixRejected r),("f0_renders",crRenders r),("f0_selection_evals",crSelectionEvals r)
-     ,("f0_pack_generated",fsGenerated (fam familyPack)),("f0_pack_evaluated",fsEvaluated (fam familyPack)),("f0_pack_fits",fsFits (fam familyPack))
-     ,("f0_place_generated",fsGenerated (fam familyPlace)),("f0_place_evaluated",fsEvaluated (fam familyPlace)),("f0_place_fits",fsFits (fam familyPlace))
+     ,("f0_pack_generated",fsGenerated (fam familyPack)),("f0_pack_evaluated",fsEvaluated (fam familyPack)),("f0_pack_fits",fsFits (fam familyPack)),("f0_pack_prefix_rejected",fsPrefixRejected (fam familyPack))
+     ,("f0_place_generated",fsGenerated (fam familyPlace)),("f0_place_evaluated",fsEvaluated (fam familyPlace)),("f0_place_fits",fsFits (fam familyPlace)),("f0_place_prefix_rejected",fsPrefixRejected (fam familyPlace))
      ,("f0_first_fit_index",maybe (-1) id (crFirstFitIndex r)),("f0_first_fit_family",case crFirstFitFamily r of Just f | f==familyPack->1; Just _->2; Nothing->0)
      ,("f0_observed_matches",crObservedMatches r),("f0_executable_selectors",crExecutableSelectors r),("f0_dag_edges",length (crEdges r)),("f0_dag_pruned",crDagPruned r)
      ,("f0_budget_truncated",if crTruncated r then 1 else 0),("f0_alternatives",length (crFits r))

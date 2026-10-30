@@ -28,7 +28,7 @@ familyJSON f=jobj [("family",jstr (fsFamily f)),("status",jstr (if fsImplemented
 
 selectionJSON :: SelectionRecord -> String
 selectionJSON s=jobj [("view",jstr (viewText (srView s))),("predicate",jstr (predText (srPred s))),("predicate_ast",predJSON (srPred s)),("counts",jarr (map show (srCounts s)))
-  ,("bags",jarr (map bagJSON (srBags s))),("observed_appearance_match",jbool (srGroupObserved s)),("executable_select_witness",jbool (srNonEmpty s))
+  ,("bags",jarr (map bagSummaryJSON (srBags s))),("observed_appearance_match",jbool (srGroupObserved s)),("executable_select_witness",jbool (srNonEmpty s))
   ,("unique",jobj [(show sel,jbool ok) | (sel,ok)<-srUnique s]),("dag_pruned",jmaybe jstr (srDagPruned s))
   ,("note",jstr "observed_appearance_match is induction evidence only; the frozen program never stores it")]
 
@@ -62,7 +62,7 @@ constructResultJSON pairs r=jobj
   ,("reject_samples",jarr [jobj [("family",jstr f),("program",jstr t),("reason",jstr why)] | (f,t,why)<-crRejectSamples r])
   ,("witness_chain",maybe "[]" (\p->witnessChainJSON p pairs) (crProgram r))
   ,("config",jobj [("schedule",jstr (show (ccSchedule (crConfig r)))),("relation_axis",jbool (ccRelationAxis (crConfig r))),("set_observation",jbool (ccSetObservation (crConfig r))),("semantic_dag",jbool (ccSemanticDAG (crConfig r)))
-     ,("program_budget",show (ccProgramBudget (crConfig r))),("max_gap",show (ccMaxGap (crConfig r))),("max_conjunctions",show (ccMaxConjunctions (crConfig r))),("alternatives",show (ccAlternatives (crConfig r))),("alternative_window",show (ccAlternativeWindow (crConfig r))),("priority_slice_percent",show (ccPrioritySlice (crConfig r)))])
+     ,("program_budget",show (ccProgramBudget (crConfig r))),("prefix_budget_per_family",show (ccPrefixBudget (crConfig r))),("max_gap",show (ccMaxGap (crConfig r))),("max_conjunctions",show (ccMaxConjunctions (crConfig r))),("alternatives",show (ccAlternatives (crConfig r))),("alternative_window",show (ccAlternativeWindow (crConfig r))),("priority_slice_percent",show (ccPrioritySlice (crConfig r)))])
   ,("cases",show (crCases r))
   ,("exhaustiveness",jstr (if crTruncated r then "ProvenNotExhausted" else if crStatus r==NoFitInBoundedGrammar then "ProvenExhausted(implemented families, bounded predicate universe, gaps 0..maxGap)" else "Unknown"))
   ,("note",jstr "the frozen program is executed from one input grid; observed bags, output dims and residual colours were induction-time constraints only")]
