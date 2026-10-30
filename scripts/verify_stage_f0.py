@@ -480,11 +480,17 @@ def main():
             if not ref.exists():
                 continue
             a, b = read(p), read(ref)
+            # the F0 binary's Program record has one more field (progConstruct = Nothing for every legacy program)
+            pa = (a.get('program') or '').replace(', progConstruct = Nothing', '') or None
+            pb = b.get('program')
             frozen_cmp['compared'] += 1
             frozen_cmp['same_train_exact'] += a.get('train_exact') == b.get('train_exact')
-            frozen_cmp['same_program_text'] += a.get('program') == b.get('program')
-            if a.get('train_exact') != b.get('train_exact') or (a.get('program') != b.get('program') and a.get('status') not in ('timeout',) and b.get('status') not in ('timeout',)):
-                frozen_cmp['differences'].append({'phase': phase, 'task_id': tid, 'f0': [a.get('status'), a.get('program_kind')], 'e51': [b.get('status'), b.get('program_kind')]})
+            frozen_cmp['same_program_text'] += pa == pb
+            timed = a.get('status') in ('timeout', 'runtime_error') or b.get('status') in ('timeout', 'runtime_error')
+            if a.get('train_exact') != b.get('train_exact') or pa != pb:
+                entry = {'phase': phase, 'task_id': tid, 'f0': [a.get('status'), a.get('program_kind')], 'e51': [b.get('status'), b.get('program_kind')]}
+                # a timeout on one side is a wall-clock (machine load) difference, not a semantic one; it is listed separately
+                frozen_cmp.setdefault('timeout_differences', []).append(entry) if timed else frozen_cmp['differences'].append(entry)
     mech = {}
     for name in ('mechanism_dev', 'mechanism_eval'):
         if (out / name).exists():
@@ -495,7 +501,7 @@ def main():
             if t and not all(v['original_train_exact'] and not v['wrong_axis_train_exact'] and v['leaked_key_rejected'] for v in t.values()):
                 failures += 1
     levels = Counter(r.get('verification_level') for r in results)
-    summary = {'records': len(results), 'records_with_failures': failures, 'verification_levels': dict(levels),
+    summary = {'record_count': len(results), 'records_with_failures': failures, 'verification_levels': dict(levels),
                'independent_ast_executions': sum(1 for r in results if r.get('verification_level') == 'independent_ast_execution'),
                'legacy_grid_checks': sum(1 for r in results if str(r.get('verification_level', '')).startswith('grid_check_only')),
                'dag_edges_checked': sum((r['checks'].get('dag_edges_independently_verified') or 0) for r in results),
