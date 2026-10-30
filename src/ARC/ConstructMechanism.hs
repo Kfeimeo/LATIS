@@ -92,6 +92,8 @@ expectedF0 f=case f of
 expectedUnder :: String -> FamilyF0 -> ExpectF0
 expectedUnder cfg f
   | cfg=="F0_NoRelationAxis" && f==AxisSwitchAcrossCases = ExpectF0 NoFitInBoundedGrammar "none" False "relation_axis_required"
+  | cfg=="F0_NoRelationAxis" && f==AmbiguousAxisNegative = (expectedF0 f) {efExtra="literal_axis_only"}      -- the relation axis is not offered, so no AmbiguousAxis rejection can be recorded
+  | cfg=="F0_IndividualFirst" && f==GroupNotSufficient = (expectedF0 f) {efExtra="place_family_fits"}        -- Place is scheduled first, the Pack family is legitimately never pulled
   | otherwise = expectedF0 f
 
 -- ---------------------------------------------------------------- instances
@@ -258,6 +260,8 @@ runMechanismF0 out names seeds=do
           -- an ablation expectation that differs from the default carries its own extra predicate
           extra=case efExtra ex of
             "relation_axis_required"->cp==Nothing && f0Status==Just NoFitInBoundedGrammar
+            "literal_axis_only"->maybe False (\p->case cpConstructor p of Pack{pAxis=a}->a/=UniqueDisjointProjectionAxis; _->False) cp
+            "place_family_fits"->maybe False ((==Just "SelectUnique+Place") . crFirstFitFamily) f0
             _->extraHoldsF0 (ifFamily ins) ins f0 cp
           matches=if isF0 then f0Status==Just (efStatus ex) && (kind==efKind ex || (efKind ex=="none" && cp==Nothing)) && heldExact==efHeldout ex && extra else True
           json=if not (isJust finished) then objectJSON [("family",jsonString (show (ifFamily ins))),("seed",show (ifSeed ins)),("config",jsonString name),("status",jsonString "timeout")]

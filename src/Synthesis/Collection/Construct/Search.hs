@@ -88,7 +88,7 @@ data FamilyStats = FamilyStats
   , fsRejections :: M.Map String Int, fsDagPruned :: Int } deriving (Eq,Show)
 
 data SelectionRecord = SelectionRecord
-  { srView :: ViewId, srPred :: Pred, srCounts :: [Int], srBags :: [Bag], srGroupObserved :: Bool, srNonEmpty :: Bool
+  { srView :: ViewId, srPred :: Pred, srCounts :: [Int], srBags :: [BagSummary], srGroupObserved :: Bool, srNonEmpty :: Bool
   , srUnique :: [(UniqueSel,Bool)], srDagPruned :: Maybe String } deriving (Eq,Show)
 
 data Candidate = Candidate { caFamily :: String, caProgram :: ConstructProgram, caCost :: Int, caEvidence :: [String] } deriving (Eq,Show)
@@ -123,7 +123,8 @@ searchConstruct cfg pairs
   | null views = empty NoLegalView "no background view is applicable on every training input" []
   | otherwise =
       let acc0=Acc 0 0 [] (M.fromList [(f,emptyStats f True) | f<-[familyPack,familyPlace]]) [] []
-          (final,packRest,placeRest)=timedForce "f0_search" (\(a,_,_)->acEvaluated a) (consume cfg pairs envs acc0 packItems placeItems)
+          -- the timer forces the consumption loop and its statistics (lazy generation happens inside the loop)
+          (final,packRest,placeRest)=timedForce "f0_search" (\(a,_,_)->acEvaluated a+length (show (acStats a))+length (acFits a)+length (show (acRejects a))) (consume cfg pairs envs acc0 packItems placeItems)
           fits=reverse (acFits final)
           statOf f=acStats final M.! f
           -- a family is cut when candidates remain and no fit exists: by the program budget or by its prefix budget (forces at most one more stream element)
@@ -176,7 +177,7 @@ searchConstruct cfg pairs
                      nonEmpty=all (not . null) per
                      observed=nonEmpty && and [any (\ob->obBag ob==b) obs | (b,obs)<-zip bags outBags]
                      uniq=[(sel,all (\os->isJust (uniqueOf sel os)) per) | sel<-[TheOnly,LargestArea,SmallestArea]]
-                     rec=SelectionRecord v p (map length per) bags observed nonEmpty uniq Nothing
+                     rec=SelectionRecord v p (map length per) (map bagSummary bags) observed nonEmpty uniq Nothing
                  in go (rec:acc) (M.insert (v,p) (not nonEmpty) emptyOn) rest
     dagPrunedCount=length [() | s<-selections, isJust (srDagPruned s)]
     uniqueOf sel os=case sel of
@@ -241,7 +242,7 @@ searchConstruct cfg pairs
           mk cv an=let placedPx=[ placedPixels ax g an os j | (j,(ax,os))<-zip [0::Int ..] (zip axes ords) ]
                    in case sequence placedPx of
                         Nothing->[Reject familyPack ("AnchorUnresolved: anchor "++show an++" cannot be resolved on every case")]
-                        Just pxs->let (bgs,rj)=backgroundsFor familyPack pxs in [Eval (Candidate familyPack (mkConstructProgram prov (Pack src axE SortByMin (GapLiteral g) an AlignMin cv bg)) 0 ev) | bg<-bgs]++rj
+                        Just pxs->let (bgs,rj)=backgroundsFor familyPack (setView src) pxs in [Eval (Candidate familyPack (mkConstructProgram prov (Pack src axE SortByMin (GapLiteral g) an AlignMin cv bg)) 0 ev) | bg<-bgs]++rj
           prov="F0 "++familyPack++"; "++show (ccSchedule cfg)++"; input only"
           ev=["GroupObserved" | srGroupObserved s]++["ObservedGap" | isJust obsAnchor]
       in tightReject++concat [mk TightBounds an | an<-tightAnchors]++asInputReject++concat [mk CanvasAsInput an | an<-asInputAnchors]
@@ -252,16 +253,18 @@ searchConstruct cfg pairs
         AnchorKeepSource->Nothing
       Just (S.unions [S.map (\(Coord x y)->Coord (x+ox) (y+oy)) (pixelSetNormalize (soPixels o)) | (o,(ox,oy))<-packOrigins ax g anchor os])
     extentOf pxs=let px=S.unions pxs in if S.null px then (0,0) else (maximum [x | Coord x _<-S.toList px]+1,maximum [y | Coord _ y<-S.toList px]+1)
-    -- background candidates from the residual of every output outside the placed pixels (sound: the residual must be one colour)
-    backgroundsFor fam pxs=
-      let residual=[ nub [c | (p,c)<-cellsOf o, not (S.member p px)] | (o,px)<-zip outputs pxs ]
-          sceneBgs=[ either (const Nothing) isBackground (envScene env LegacyView) | env<-envs ]
+    -- background candidates from the residual of every output outside the placed pixels (sound: the residual must be one colour);
+    -- BgFromView refers to the background of the program's SOURCE view (the same scene the executor reads)
+    backgroundsFor fam view pxs=
+      let residual=[ nub (M.elems (M.withoutKeys om px)) | (om,px)<-zip outMaps pxs ]
+          sceneBgs=[ either (const Nothing) isBackground (envScene env view) | env<-envs ]
       in if any ((>1) . length) residual then ([],[Reject fam ("ResidualNotUniform: output cells outside the placed pixels carry several colours "++show (filter ((>1) . length) residual))])
          else let cs=nub (concat residual)
                   lits=case cs of [c]->[BgLiteral c]; []->[BgLiteral 0]; _->[]
                   fromView=[BgFromView | and [ maybe True (\b->null r || r==[b]) sb | (r,sb)<-zip residual sceneBgs ], all isJust sceneBgs]
               in (fromView++lits,[Reject fam ("BackgroundInconsistent: residual colours differ across cases "++show cs) | null lits && null fromView])
-    cellsOf g=[(Coord x y,c) | (y,row)<-zip [0..] (rows g), (x,c)<-zip [0..] row]
+    -- output cells as maps (built once per task; every prefix check is a map lookup)
+    outMaps=[M.fromList [(Coord x y,c) | (y,row)<-zip [0..] (rows g), (x,c)<-zip [0..] row] | g<-outputs]
     -- ---- Place family (lazy)
     placeItems=concat [placeFor s sel | s<-selectionOrder, (sel,True)<-srUnique s]
     placeFor s sel=
@@ -287,7 +290,7 @@ searchConstruct cfg pairs
                  tightAnchors=let ds=nub [(gridWidth d-w,gridHeight d-h) | (d,(w,h))<-zip dims extents] in case ds of [(ax0,ay0)] | ax0>=0 && ay0>=0->[AnchorLiteral ax0 ay0]; _->[]
                  tightReject=[Reject familyPlace "TightBoundsDimsMismatch: output dims minus component extent is not one non-negative anchor" | null tightAnchors]
                  asInputOk=and [dimensions i==dimensions o | (i,o)<-pairs]
-                 keepOk=asInputOk && and [ all (\(p,c)->maybe False (==c) (lookup p (cellsOf o))) (concat [[(p,colour) | p<-S.toList px] | (_,colour,px)<-parts']) | (Right parts',o)<-zip parts outputs ]
+                 keepOk=asInputOk && and [ all (\(p,c)->M.lookup p om==Just c) (concat [[(p,colour) | p<-S.toList px] | (_,colour,px)<-parts']) | (Right parts',om)<-zip parts outMaps ]
                  asInputAnchors=if not asInputOk then [] else [AnchorKeepSource | keepOk]++[AnchorFromObject r | r<-refCands, r/=ref]
                  prov="F0 "++familyPlace++"; "++show (ccSchedule cfg)++"; input only"
                  ev=["UniqueSelector"]
@@ -299,7 +302,7 @@ searchConstruct cfg pairs
                                      | (j,(m,px))<-zip [0::Int ..] (zip mins pxs) ]
                           in case sequence placed of
                                Nothing->[Reject familyPlace ("AnchorUnresolved: anchor "++show an++" cannot be resolved on every case")]
-                               Just ps->let (bgs,rj)=backgroundsFor familyPlace ps in [Eval (Candidate familyPlace (mkConstructProgram prov (Place ref comps an cv bg)) 0 ev) | bg<-bgs]++rj
+                               Just ps->let (bgs,rj)=backgroundsFor familyPlace (refView ref) ps in [Eval (Candidate familyPlace (mkConstructProgram prov (Place ref comps an cv bg)) 0 ev) | bg<-bgs]++rj
              in tightReject++concat [mk TightBounds an | an<-tightAnchors]++[Reject familyPlace "CanvasDimsMismatch: CanvasAsInput needs output dims equal to input dims" | not asInputOk]++concat [mk CanvasAsInput an | an<-asInputAnchors]
 
 -- ---------------------------------------------------------------- consumer (pulls lazily; returns the untouched remainders)

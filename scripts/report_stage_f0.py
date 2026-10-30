@@ -109,7 +109,7 @@ def report(out):
             base_exact = sorted(t for t, r in base.items() if r['train_exact'])
             common = [t for t in recs if t in base and recs[t]['status'] not in ('timeout', 'runtime_error') and base[t]['status'] not in ('timeout', 'runtime_error')]
             c = {'records': len(rs), 'complete': complete, 'coverage': f"{len(rs)}/{n_expected}" if n_expected else str(len(rs)), 'train_exact': len(exact),
-                 'train_exact_fraction': f"{len(exact)}/{n_expected}" if complete else f"{len(exact)}/{len(rs)} (incomplete: not a /{n_expected} claim)",
+                 'train_exact_fraction': f"{len(exact)}/{n_expected}" if complete else (f"{len(exact)}/{len(rs)} (incomplete: not a /{n_expected} claim)" if n_expected else f"{len(exact)}/{len(rs)} (targeted subset)"),
                  'statuses': dict(Counter(r['status'] for r in rs)), 'program_kinds': dict(Counter(r['program_kind'] for r in rs if r['train_exact'])),
                  'timeouts': sorted(t for t, r in recs.items() if r['status'] in ('timeout', 'runtime_error')),
                  'f0_statuses': dict(Counter(r['f0_status'] for r in rs)), 'f0_train_exact_tasks': sorted(t for t, r in recs.items() if r['f0_status'] == 'ConstructTrainExact'),

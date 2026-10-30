@@ -35,6 +35,7 @@ selectionJSON s=jobj [("view",jstr (viewText (srView s))),("predicate",jstr (pre
 dagJSON :: ConstructResult -> String
 dagJSON r=jobj [("nodes",jarr [jstr (predText p) | p<-nodes]),("proven_edges",jarr (map (edgeJSON 3) (crEdges r))),("pruned_selections",show (crDagPruned r))
   ,("observational_buckets",jarr [jobj [("signature",jarr (map show (srCounts s))),("members",jarr [jstr (predText (srPred t)++"@"++viewText (srView t)) | t<-crSelections r, srCounts t==srCounts s, srBags t==srBags s])] | s<-representatives])
+  ,("bucket_key",jstr "per-case object counts and appearance summaries (colour, pixels, bbox, multiplicity) of the training selections")
   ,("complete_program_order",jstr "NotImplemented: no semantic order between complete programs is claimed (Unknown/incomparable)")
   ,("note",jstr "edges are logical implications over the predicate semantics with a rule proof and a bounded exhaustive model check; equal training signatures are buckets for caching only, never edges")]
   where nodes=M.keys (M.fromList [(srPred s,()) | s<-crSelections r])
