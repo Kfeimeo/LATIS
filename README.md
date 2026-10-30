@@ -1,5 +1,7 @@
 # LATIS — Latent Task-Induced Synthesis
 
+Stage F0 把主线从“输出骨架 Hole 绑定输入标量”转到**直接归纳完整的构造式 `Scene -> Scene` 程序**（`Pack(Filter P, 关系轴, SortByMin, gap, anchor, canvas, bg)` 与 `Place(SelectUnique, E5 组件, …)`）：见 [设计](docs/LATIS_STAGE_F0.md)、[源码审计](docs/LATIS_STAGE_F0_AUDIT.md)和[实验报告](reports/stage_f0/LATIS_STAGE_F0_REPORT.md)。正式入口 `scripts/run_stage_f0.ps1`（机制 dev/eval 集、Quick40、regression26、配对 Full400、独立 Python 重放）。`MapEach+Construct`、`GroupPreserve+Transform`、`Compose` 与完整程序语义偏序在本轮明确为 NotImplemented。
+
 Stage E5.1 的结构化 Hole、联合输入绑定与 Map 必画像素剪枝见 [设计](docs/LATIS_STAGE_E51.md)、[源码审计](docs/LATIS_STAGE_E51_AUDIT.md)和[实验报告](reports/stage_e51/LATIS_STAGE_E51_REPORT.md)。正式运行入口为 `scripts/run_stage_e51.ps1`；默认包含 Full400 配对实验。真正增量 MinimalLift、惰性 Shape/Map 枚举尚未实现，报告保留这些限制及负结果。
 
 新增 **v0.4 — Triggered Typed Feature Saturation**：`solve-v04` 优先使用逐对象 Object/Position 特征、触发式可见性、冻结剪枝、全局共享解释与 output-wise construction；失败自动回退原 R2。运行方法与边界见 [设计说明](docs/LATIS_V04.md)，实测与消融见 [v0.4 报告](reports/v04/LATIS_V04_REPORT.md)。`--workers N`（配合 `+RTS -N<N>`）可并行求值单任务 source closure 的候选表达式，结果与串行逐位一致；语义、预算与性能实测见设计说明的并行章节和 [并行报告](reports/v04/LATIS_V04_PARALLEL_REPORT.md)。

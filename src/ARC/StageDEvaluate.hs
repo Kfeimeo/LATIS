@@ -2,6 +2,7 @@ module ARC.StageDEvaluate
   ( namedConfigsD, configByNameD, configNamesD, fullD, stageDMetricsJSON, goalsJSON, witnessesJSON ) where
 import Synthesis.Collection.Front
 import Synthesis.Collection.Output.Induce (InduceConfig(..), InduceMode(..), induceOn)
+import Synthesis.Collection.Construct.Search (ConstructConfig(..), Schedule(..), constructOn)
 import Synthesis.Collection.Unified
 import ARC.StageAEvaluate (fullA)
 import ARC.StageBEvaluate (fullB)
@@ -105,9 +106,24 @@ namedConfigsD=
     ,("E51_IncrementalLiftOnly",e4base {outputBinding=e5on})
     ,("E51_EagerAntiUnify",e4base {outputBinding=e51on {bcMinimalLift=False}})
     ,("E51_LiftWitnessOnly",e4base {outputBinding=e5on})]
+  -- Stage F0 (constructive Scene -> Scene search). F0_FrozenE51 is E51_Full in the
+  -- same binary (construct off); F0_ConstructOnly runs only the new search;
+  -- F0_Integrated runs the construct search first (a train-exact construction
+  -- wins, otherwise the unchanged E51_Full paths); the ablations keep the DSL
+  -- and the program budget and switch one scheduling / evidence rule each.
+  ++[("F0_FrozenE51",e51full)
+    ,("F0_ConstructOnly",e51full {construct=constructOn {ccConstructOnly=True}})
+    ,("F0_Integrated",e51full {construct=constructOn})
+    ,("F0_NoGroupPriority",e51full {construct=constructOn {ccConstructOnly=True,ccSchedule=FairInterleave}})
+    ,("F0_IndividualFirst",e51full {construct=constructOn {ccConstructOnly=True,ccSchedule=IndividualFirst}})
+    ,("F0_NoRelationAxis",e51full {construct=constructOn {ccConstructOnly=True,ccRelationAxis=False}})
+    ,("F0_NoSetObservation",e51full {construct=constructOn {ccConstructOnly=True,ccSetObservation=False}})
+    ,("F0_NoSemanticDAG",e51full {construct=constructOn {ccConstructOnly=True,ccSemanticDAG=False}})
+    ,("F0_IntegratedNoGroupPriority",e51full {construct=constructOn {ccSchedule=FairInterleave}})]
   where
     e5on=bindOn {bcMapEnabled=True}
     e51on=e5on {bcStructuralHoles=True,bcJointReferents=True,bcStructuralPrior=True,bcMapSafePrune=True}
+    e51full=e4base {outputBinding=e51on}
     d0=scaling 1 2 2 True
     e01=d0 {contentFirst=contentFirstOn {cfViews=True,cfGeometry=True,cfPlanBudget=2400,cfExecutionBudget=16000}}
     e31=regionConfigOn {rcPrecheck=True,rcLazyMDL=True}

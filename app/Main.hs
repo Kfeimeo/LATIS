@@ -32,6 +32,7 @@ import qualified ARC.ContentFirstEvaluate as CFE
 import qualified ARC.RegionMechanism as RM
 import qualified ARC.OutputMechanism as OM
 import qualified ARC.BindingMechanism as BM
+import qualified ARC.ConstructMechanism as CM
 import qualified ARC.GeometryMechanism as GM
 import qualified ARC.TraceIO as TIO
 import Control.Concurrent (getNumCapabilities)
@@ -237,6 +238,10 @@ main = do
     "binding-mechanism":rest -> do
       let names=if option "--config" "" rest=="" then ["E5_FrozenE4","E5_OutputFirstOnly","E5_BindingOnly","E5_Full","E5_NoMinimalLift","E5_ConstantFirstOff","E5_NoInputPrecheck"] else splitOn ',' (option "--config" "" rest)
       BM.runMechanismB (option "--out" "results/stage_e5/mechanism" rest) names
+    "construct-mechanism":rest -> do
+      let names=if option "--config" "" rest=="" then ["F0_ConstructOnly","F0_FrozenE51","F0_Integrated","F0_NoGroupPriority","F0_IndividualFirst","F0_NoRelationAxis","F0_NoSetObservation","F0_NoSemanticDAG"] else splitOn ',' (option "--config" "" rest)
+          seeds=case option "--seeds" "" rest of ""->[1,2,3]; s->map read (splitOn ',' s)
+      CM.runMechanismF0 (option "--out" "results/stage_f0/mechanism" rest) names seeds
     "content-first-mechanism":rest -> do
       let names=if option "--config" "" rest=="" then ["FrozenD","ContentFirstOnly","ContentFirstExploreAlternatives"] else splitOn ',' (option "--config" "" rest)
           regression=case option "--regression-ids" "" rest of ""->Nothing; f->Just (option "--arc-dir" "data/arc1-training" rest,f)

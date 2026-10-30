@@ -23,6 +23,7 @@ module Synthesis.Collection.Front
   , ContentFirst(..), contentFirstOff, contentFirstOn, ContentFirstPlan(..), CFRun(..)
   , RegionConfig(..), regionConfigOff, regionConfigOn, RegionProgram(..), RegionSearch(..), InduceConfig(..), InduceResult(..), induceOff
   , BindConfig(..), bindOff, bindOn, BindResult(..), BoundOutputProgram, runBoundOutputProgram, boundProgramKind
+  , ConstructConfig(..), constructOff, ConstructResult, ConstructStatus(..), ConstructProgram, runConstructProgram, programKind
   ) where
 
 import Latent.Grid
@@ -48,6 +49,10 @@ import Synthesis.Collection.Region.Partition (defaultPartitionBudget)
 import Synthesis.Collection.Output.Induce (InduceConfig(..), InduceResult(..), induceOff, induceOutputSkeleton, e4Metrics, e4MetricNames, statusText)
 import Synthesis.Collection.Output.Binding (BindConfig(..), bindOff, bindOn, BindResult(..), BindStatus(..), BoundOutputProgram, runBoundOutputProgram, boundProgramKind, boundProgramText, bindTask, e5Metrics, e5MetricNames, bindStatusText)
 import Synthesis.Collection.Output.MapConstruct (MapFit(..))
+import Synthesis.Collection.Construct.Search (ConstructConfig(..), constructOff, ConstructResult, ConstructStatus(..), searchConstruct, f0Metrics, statusTextF0)
+import qualified Synthesis.Collection.Construct.Search as CS
+import Synthesis.Collection.Construct.Program (ConstructProgram, runConstructProgram, programKind)
+import qualified Synthesis.Collection.Construct.Program as CP
 import Debug.Trace (traceEvent)
 import qualified Synthesis.Collection.Diagnostics as DG
 import qualified Data.Map.Strict as M
@@ -93,7 +98,9 @@ data Graph = Graph
   -- Stage E4 output-skeleton sidecar (joint induction over the training OUTPUTS only); never changes the program.
   , outputSkeletonRun :: Maybe InduceResult
   -- Stage E5 output-first binding (E4 skeleton bound to input-only expressions / one-layer Map); Nothing when the path never opened.
-  , outputBindingRun :: Maybe BindResult } deriving (Eq,Show)
+  , outputBindingRun :: Maybe BindResult
+  -- Stage F0 constructive Scene -> Scene search (complete Select/Order/Pack or Select/Place programs); Nothing when the path never opened.
+  , constructRun :: Maybe ConstructResult } deriving (Eq,Show)
 -- Stage C audit records: every training-exact object transformation (the
 -- selected one carries the relation witnesses) and the canonical Shape
 -- decomposition of every distinct object mask of the training scenes.
@@ -112,9 +119,11 @@ data Front = Front { program :: Maybe Program, graph :: Graph, failure :: String
 -- default; with it off the Size-first behaviour is exactly Stage D.
 data Config = Config { alignmentBudget :: Int, scalarBudget :: Int, synthesisDepth :: Int, synthesisCostBound :: Int, promotionThreshold :: Int
   , reusePolicy :: ReusePolicy, enumerationSeed :: Maybe Int, legacyConfig :: V4.Config, stageA :: StageA, stageB :: StageB, stageC :: StageC, stageD :: StageD
-  , contentFirst :: ContentFirst, regionSearch :: RegionConfig, outputSkeleton :: InduceConfig, outputBinding :: BindConfig } deriving (Eq,Show)
+  , contentFirst :: ContentFirst, regionSearch :: RegionConfig, outputSkeleton :: InduceConfig, outputBinding :: BindConfig
+  -- Stage F0: the constructive Scene -> Scene search (off by default; with it off every path above is bit for bit unchanged).
+  , construct :: ConstructConfig } deriving (Eq,Show)
 defaultConfig :: Config
-defaultConfig=Config 400 2000 2 5 4 ExclusiveReuse Nothing V4.defaultConfig stageAOff stageBOff stageCOff stageDOff contentFirstOff regionConfigOff induceOff bindOff
+defaultConfig=Config 400 2000 2 5 4 ExclusiveReuse Nothing V4.defaultConfig stageAOff stageBOff stageCOff stageDOff contentFirstOff regionConfigOff induceOff bindOff constructOff
 -- Candidate source of a slot: the v0.6.1 scalar grammar, the Stage B referent
 -- hierarchy (frozen per-axis snapshot, class lookup under a schedule) and the
 -- typed N-ary hole search; the latter two are unlocked only after the grammar
@@ -216,28 +225,32 @@ data Program = Program { progEncoder :: EncoderConfig, progExec :: Execution, pr
   , progRegion :: Maybe RegionProgram
   -- progBound (Stage E5): an E4 output skeleton whose holes are bound to input-only expressions (or a one-layer Map over the
   -- input objects); when present it alone produces the output grid from the single input grid.
-  , progBound :: Maybe BoundOutputProgram } deriving (Eq,Show)
+  , progBound :: Maybe BoundOutputProgram
+  -- progConstruct (Stage F0): a complete constructive Scene -> Scene program (Select/Order/Pack or SelectUnique/Place); when
+  -- present it alone produces the output grid from the single input grid (it takes precedence over every other field).
+  , progConstruct :: Maybe ConstructProgram } deriving (Eq,Show)
 -- Realization order: encode the input, compute the output canvas from the size
 -- rule (input features and shared constants only), order the input objects,
 -- place every object by the sequence-local body, then render on the output
 -- canvas. Rendering rejects any cell outside the canvas (no clipping); the
 -- background is the encoder background; later objects win on overlap.
 runProgram :: Program -> Grid -> Either String Grid
-runProgram p grid=case (progBound p,progRegion p) of
-  (Just bp,_)->either (\e->Left ("bound output: "++e)) Right (runBoundOutputProgram bp grid)
-  (Nothing,Just rp)->either (\e->Left ("region: "++e)) (Right . reOutput) (runRegionProgram defaultPartitionBudget rp grid)
-  (Nothing,Nothing)->do
+runProgram p grid=case (progConstruct p,progBound p,progRegion p) of
+  (Just cp,_,_)->either (\e->Left ("construct: "++e)) Right (runConstructProgram cp grid)
+  (Nothing,Just bp,_)->either (\e->Left ("bound output: "++e)) Right (runBoundOutputProgram bp grid)
+  (Nothing,Nothing,Just rp)->either (\e->Left ("region: "++e)) (Right . reOutput) (runRegionProgram defaultPartitionBudget rp grid)
+  (Nothing,Nothing,Nothing)->do
     (scene,dims,es)<-runProgramObjects p grid
     render scene {O.canvas=dims,O.objects=map eoObject es}
 
 -- Evidence uses the same execution core; its independent pixel verifier does
 -- not trust the renderer's resulting grid or connected-component partition.
 runProgramEvidence :: Program -> Grid -> Either String ([EmittedObject],RenderWitness)
-runProgramEvidence p grid | progRegion p/=Nothing || progBound p/=Nothing = do
-  -- region programs produce a grid, not emitted objects: the witness is the grid itself (its objects re-encoded)
+runProgramEvidence p grid | progRegion p/=Nothing || progBound p/=Nothing || progConstruct p/=Nothing = do
+  -- region/bound/construct programs produce a grid, not emitted objects: the witness is the grid itself (its objects re-encoded)
   g<-runProgram p grid
   let sc=encode (progEncoder p) g
-      es=[EmittedObject o [O.objectId o] (if progBound p/=Nothing then "bound output program (re-encoded)" else "region program output (re-encoded)") | o<-O.objects sc]
+      es=[EmittedObject o [O.objectId o] (if progConstruct p/=Nothing then "construct program output (re-encoded)" else if progBound p/=Nothing then "bound output program (re-encoded)" else "region program output (re-encoded)") | o<-O.objects sc]
   rw<-renderWitness (dimensions g) (O.background sc) es
   if renderResult rw==g then Right (es,rw) else Left "region output re-encoding did not reproduce the grid"
 runProgramEvidence p grid=do
@@ -247,7 +260,7 @@ runProgramEvidence p grid=do
     else Left "render witness failed independent replay"
 
 runProgramObjects :: Program -> Grid -> Either String (O.Scene,Dimensions,[EmittedObject])
-runProgramObjects p@(Program enc _ _ _ _ perm _ _ view cfp _ _) grid=do
+runProgramObjects p@(Program enc _ _ _ _ perm _ _ view cfp _ _ _) grid=do
   let scene0=encode enc grid
       scene1=if view then let (os,_,_)=applyDiagonalView (O.objects scene0) in scene0 {O.objects=os} else scene0
       scene=scene1 {O.objects=permuteObjects perm (O.objects scene1)}
@@ -264,7 +277,7 @@ runProgramObjects p@(Program enc _ _ _ _ perm _ _ view cfp _ _) grid=do
 -- Size-first realization (semantics unchanged): the SizeRule canvas, then the
 -- object transformation or the sequence-local body.
 sizeFirstObjects :: Program -> O.Scene -> Either String (O.Scene,Dimensions,[EmittedObject])
-sizeFirstObjects (Program _ ex defs lib dep _ size tr _ _ _ _) scene=do
+sizeFirstObjects (Program _ ex defs lib dep _ size tr _ _ _ _ _) scene=do
   let objs=O.objects scene
       set=objectSet objs
       sourcesByPlaced=M.fromListWith (++) [(placedFromObject o,[O.objectId o]) | o<-objs]
@@ -341,7 +354,7 @@ currentWork :: Search Int
 currentWork=gets (\s->metric "operator_applications" (stGraph s)+length (refinements (stGraph s)))
 
 seedGraph :: [(O.Scene,O.Scene)] -> Graph
-seedGraph pairs=Graph fs [] [] (M.fromList [(k,0) | k<-metricNames]) [] [] [] [] [] [] [] [] [] [] [] [] [] [] Nothing Nothing Nothing
+seedGraph pairs=Graph fs [] [] (M.fromList [(k,0) | k<-metricNames]) [] [] [] [] [] [] [] [] [] [] [] [] [] [] Nothing Nothing Nothing Nothing
   where fs=[Feature (SetT ExistsPlacedT) (map (show . count . objectSet . O.objects . side) pairs) (show origin)
               ["Objects(Scene)","existential size-index packaging"] Nothing 0 Unmatched
            | (origin,side)<-[(InputSet,fst),(OutputSet,snd)]]
@@ -435,7 +448,7 @@ frontSearch mode conf examples
     tag c=("case"++show c++":")
     defaultWhy="alignment: no unique common ordering"
     axisOf name=if take 2 (reverse name)=="YA" then AY else AX
-    mkProgram ex defs lib=Program enc ex defs lib dep (enumerationSeed conf) sizeRule Nothing (scDiagonalView sc) Nothing Nothing Nothing
+    mkProgram ex defs lib=Program enc ex defs lib dep (enumerationSeed conf) sizeRule Nothing (scDiagonalView sc) Nothing Nothing Nothing Nothing
     emit fields=do
       w<-currentWork
       Search (\s->DG.diagnostic (sdDiagnostics (stageD conf))
@@ -466,23 +479,74 @@ frontSearch mode conf examples
       -- Stage E5: output-first binding runs FIRST with its own bounded budget so
       -- that its exposure does not depend on the old paths' wall clock; the
       -- old paths keep their semantics and budgets (they merely start later).
-      e5First<-outputBindingGate
-      if bcOutputFirstOnly e5 && bcEnabled e5 then do
-          outputSkeletonSidecar e5First
-          pure (either (\e->Left ("output-first only: "++e)) Right e5First)
-        else do
-          legacy<-case sized of
-            Left err->pure (Left err)
-            Right ()->sizeFirstPaths
-          cfResult<-contentFirstGate sized legacy
-          oldFinal<-regionGate cfResult
-          -- an old train-exact program is preferred when both exist (the E5 program stays recorded as an alternative)
-          final<-case (oldFinal,e5First) of
-            (Right p,_)->pure (Right p)
-            (Left _,Right bp)->do traceMsg "old paths failed; the E5 bound output program is the solution"; inc "e5_selected_after_old_failure" 1; pure (Right bp)
-            (Left err,Left e5err)->pure (Left (err++(if bcEnabled e5 then "; e5: "++e5err else "")))
-          outputSkeletonSidecar final
-          pure final
+      -- Stage F0: the constructive Scene -> Scene search runs FIRST with its own
+      -- bounded program budget (frozen split: F0 never reads the wall clock; the
+      -- E5 and old paths start afterwards with their unchanged budgets).
+      f0First<-constructGate
+      case f0First of
+        Right p | ccPreferConstruct f0 || ccConstructOnly f0 -> do
+          -- Integrated policy (frozen before the runs): a train-exact construction is the
+          -- solution; the E5 / old paths are NOT entered for this task (recorded, not hidden).
+          inc "f0_old_paths_skipped" 1
+          traceMsg "construct program selected; E5 and old paths not entered (frozen F0 policy: construction first wins)"
+          outputSkeletonSidecar (Right p)
+          pure (Right p)
+        _ | ccConstructOnly f0 && ccEnabled f0 -> do
+          outputSkeletonSidecar f0First
+          pure (either (\e->Left ("construct only: "++e)) Right f0First)
+        _ -> do
+          e5First<-outputBindingGate
+          if bcOutputFirstOnly e5 && bcEnabled e5 then do
+              outputSkeletonSidecar e5First
+              pure (either (\e->Left ("output-first only: "++e)) Right e5First)
+            else do
+              legacy<-case sized of
+                Left err->pure (Left err)
+                Right ()->sizeFirstPaths
+              cfResult<-contentFirstGate sized legacy
+              oldFinal<-regionGate cfResult
+              -- an old train-exact program is preferred when both exist (the E5 program stays recorded as an alternative)
+              final<-case (oldFinal,e5First,f0First) of
+                (Right p,_,_)->pure (Right p)
+                (Left _,Right bp,_)->do traceMsg "old paths failed; the E5 bound output program is the solution"; inc "e5_selected_after_old_failure" 1; pure (Right bp)
+                (Left _,Left _,Right cp)->do traceMsg "old and E5 paths failed; the F0 construct program is the solution"; inc "f0_selected_after_old_failure" 1; pure (Right cp)
+                (Left err,Left e5err,Left f0err)->pure (Left (err++(if bcEnabled e5 then "; e5: "++e5err else "")++(if ccEnabled f0 then "; f0: "++f0err else "")))
+              outputSkeletonSidecar final
+              pure final
+
+    -- Stage F0 constructive search: complete Select/Order/Pack or SelectUnique/Place
+    -- programs induced jointly from the training inputs and outputs; the frozen
+    -- program reads ONE input grid.  Work unit: executed complete programs x cases
+    -- + prefix rejections + selection evaluations.
+    f0=construct conf
+    constructGate :: Search (Either String Program)
+    constructGate
+      | not (ccEnabled f0) = pure (Left "construct search disabled")
+      | otherwise = do
+          emit [("scope",DG.jstr "ConstructSearch"),("branch_id",DG.jstr "construct_search"),("parent_id",DG.jstr "task"),("event",DG.jstr "entered"),("trigger",DG.jstr (if ccConstructOnly f0 then "construct_only" else "construct_before_old_paths"))]
+          startWork<-currentWork
+          let res=searchConstruct f0 examples
+              work=CS.crEvaluated res*length examples+CS.crPrefixRejected res+CS.crSelectionEvals res
+          mapM_ (uncurry inc) (f0Metrics res)
+          inc "operator_applications" work
+          onGraph (\g->g {constructRun=Just res})
+          traceMsg ("construct search: "++statusTextF0 (CS.crStatus res)++"; "++CS.crReason res)
+          emit [("scope",DG.jstr "ConstructSearch"),("branch_id",DG.jstr "construct_search"),("parent_id",DG.jstr "task"),("event",DG.jstr "completed"),("status",DG.jstr (statusTextF0 (CS.crStatus res))),("prediction_ready",DG.jbool (CS.crStatus res==ConstructTrainExact))
+               ,("evaluated",show (CS.crEvaluated res)),("prefix_rejected",show (CS.crPrefixRejected res)),("stop_reason",DG.jstr (if CS.crStatus res==ConstructTrainExact then "FoundFit" else if CS.crTruncated res then "BudgetCut" else "NoFitYet"))
+               ,("exhaustiveness",DG.jstr (if CS.crTruncated res then "ProvenNotExhausted" else if CS.crStatus res==NoFitInBoundedGrammar then "ProvenExhausted" else "Unknown")),("exhaustiveness_scope",DG.jstr "the two implemented construction families over the legal views, the bounded predicate universe and gaps 0..maxGap; MapEach/Transform/Compose NotImplemented")]
+          case (CS.crStatus res,CS.crProgram res) of
+            (ConstructTrainExact,Just cp)->do
+              let p=(mkProgram (Inline (Definition scanKey (Body (Lit 0,Lit 0) (Lit 0,Lit 0)) True)) M.empty M.empty) {progConstruct=Just cp,progSize=Nothing}
+              -- charged work at the first complete fit: executed programs up to and including the fit (n renders each, an upper bound), prefix rejections and selection evaluations
+              setMetric "first_solution_work" (startWork+maybe (CS.crEvaluated res) (+1) (CS.crFirstFitIndex res)*length examples+CS.crPrefixRejected res+CS.crSelectionEvals res)
+              let nodes=[RNode (tag c++"construct-program") "ConstructProgram" [PConcept (CP.programText cp)] ["kind:"++programKind cp] "realization" | c<-cases]
+              addNodes nodes
+              mapM_ (addResult . rnId) nodes
+              addFeature (Feature (ConceptT (SetT ExistsPlacedT)) (map (const "construct") cases) ("ConstructProgram: "++CP.programText cp)
+                ["input scene -> Filter/SelectUnique -> relation axis -> order -> pack/place -> render","whole-grid exact on every training case"] (Just NeedConstruct) (CP.programCost cp) Frozen)
+              traceMsg ("ConstructProgram selected: "++CP.programText cp++" (cost "++show (CP.programCost cp)++")")
+              if all (\(x,y)->runProgram p x==Right y) examples then pure (Right p) else pure (Left "construct program diverged on re-execution")
+            _->pure (Left (statusTextF0 (CS.crStatus res)++": "++CS.crReason res))
 
     -- Stage E5 output-first binding: induce the E4 skeleton once (the E4
     -- sidecar reuses the record), bind every independent hole to an

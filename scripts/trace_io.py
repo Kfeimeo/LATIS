@@ -647,7 +647,7 @@ def render(record_path, out_html, focus_candidate=None, focus_branch=None, max_e
             'grids': b['grids'], 'witnesses': b['witnesses'], 'replays': b['replays'],
             'record': {k: record.get(k) for k in ('task_id', 'mode', 'pair_index', 'config', 'status', 'exact_scope', 'detail', 'program_kind', 'program_transform_ast',
                                                  'program_transform_id', 'search_work', 'posthoc_validation', 'size_rule', 'parameter_goals', 'relations', 'trace_lines',
-                                                 'failure_stage', 'pairs_used_in_search', 'diagnostics_forced_on', 'trace_level', 'stage_d', 'content_first', 'content_first_plan', 'region_search', 'output_skeleton', 'output_binding')},
+                                                 'failure_stage', 'pairs_used_in_search', 'diagnostics_forced_on', 'trace_level', 'stage_d', 'content_first', 'content_first_plan', 'region_search', 'output_skeleton', 'output_binding', 'construct')},
             'events': objs, 'event_columns': EVENT_COLS, 'event_rows': rows, 'events_total': len(b['events']), 'events_embedded': len(events),
             'focus': {'candidate': focus_candidate, 'branch': focus_branch}}
     data['record']['program'] = (record.get('program') or '')[:6000] or None

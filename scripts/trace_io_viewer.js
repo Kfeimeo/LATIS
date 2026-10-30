@@ -248,7 +248,7 @@ if (typeof document !== 'undefined') (function () {
   function candById(cid) { return cands().filter(function (c) { return c.candidate_id === cid; })[0]; }
   function summary() { return D.trace.summary; }
 
-  var TABS = [['overview', '概览'], ['grid', '网格/对象'], ['pipeline', '搜索流程'], ['candidates', '候选浏览'], ['params', '参数目标'], ['derivation', '推导/Witness'], ['region', 'Scene/Region'], ['skeleton', '输出骨架'], ['binding', 'Output-first Binding'], ['events', '原始事件']];
+  var TABS = [['overview', '概览'], ['grid', '网格/对象'], ['pipeline', '搜索流程'], ['candidates', '候选浏览'], ['params', '参数目标'], ['derivation', '推导/Witness'], ['region', 'Scene/Region'], ['skeleton', '输出骨架'], ['binding', 'Output-first Binding'], ['construct', '构造 Scene→Scene'], ['events', '原始事件']];
   function render() {
     var nav = document.getElementById('tabs'); nav.innerHTML = '';
     TABS.forEach(function (t) { add(nav, h('button', { class: state.tab === t[0] ? 'on' : '', text: t[1], onclick: function () { state.tab = t[0]; render(); } })); });
@@ -256,7 +256,7 @@ if (typeof document !== 'undefined') (function () {
     V.errors.forEach(function (e) { add(main, h('div', { class: 'banner bad', text: '数据错误：' + e })); });
     V.warnings.forEach(function (e) { add(main, h('div', { class: 'banner warn', text: e })); });
     if (V.errors.length) return;
-    var fn = { overview: viewOverview, grid: viewGrid, pipeline: viewPipeline, candidates: viewCandidates, params: viewParams, derivation: viewDerivation, region: viewRegion, skeleton: viewSkeleton, binding: viewBinding, events: viewEvents }[state.tab];
+    var fn = { overview: viewOverview, grid: viewGrid, pipeline: viewPipeline, candidates: viewCandidates, params: viewParams, derivation: viewDerivation, region: viewRegion, skeleton: viewSkeleton, binding: viewBinding, construct: viewConstruct, events: viewEvents }[state.tab];
     add(main, fn());
   }
 
@@ -644,6 +644,29 @@ if (typeof document !== 'undefined') (function () {
     if (mp) out.push(card('E5-B 一层 Map / Filter（输入对象集合 → 逐对象构件；渲染拒绝重叠）', kv([['status', chip(mp.status, mp.status === 'InputProgramTrainExact' ? 'ok' : 'warn')], ['reason', mp.reason], ['候选 / 渲染 / 首个拟合序号', mp.candidates + ' / ' + mp.rendered + ' / ' + mp.first_fit_index], ['预检丢弃的 (source, component)', mp.prechecked_components], ['失败分布', JSON.stringify(mp.failures)], ['source 可用', String(mp.source_available)], ['预算截断', String(mp.budget_truncated)]]),
       mp.program ? h('pre', { text: mp.program.text }) : null,
       h('div', { class: 'scroll', id: 'e5-map-witness' }, table(['case', 'source objects', '每对象构件数', 'exact', 'order invariant', 'render'], (mp.witness || []).map(function (w) { return [w.case_index, w.source_objects, (w.component_objects || []).map(function (o) { return o.components_placed.join('+'); }).join(' '), chip(w.exact ? 'exact' : 'mismatch', w.exact ? 'ok' : 'bad'), String(w.order_invariant), w.render]; })))));
+    return out;
+  }
+  // ---- Stage F0: constructive Scene -> Scene search (GroupObserved -> Selector -> Relation -> Order -> Placement -> Render)
+  function viewConstruct() {
+    var f0 = D.record && D.record.construct, out = [];
+    if (!f0 || typeof f0 !== 'object') return [card('构造式 Scene→Scene 搜索（Stage F0）', h('div', { class: 'muted', text: 'F0 构造搜索未运行（配置关闭，或记录中没有 construct）。' }))];
+    out.push(card('状态', kv([['status', chip(f0.status, f0.status === 'ConstructTrainExact' ? 'ok' : 'warn')], ['reason', f0.reason], ['prediction_ready', String(f0.prediction_ready)], ['程序种类', f0.program_kind],
+      ['执行的完整程序 / 生成 / 前缀拒绝 / 渲染', f0.executed + ' / ' + f0.generated + ' / ' + f0.prefix_rejected + ' / ' + f0.renders], ['首个拟合序号 / 族', f0.first_fit_index + ' / ' + f0.first_fit_family], ['预算截断', String(f0.budget_truncated)], ['exhaustiveness', f0.exhaustiveness],
+      ['ObservedAppearanceMatch 选择 / ExecutableSelect 选择', f0.observed_appearance_matches + ' / ' + f0.executable_selectors], ['合法 view', (f0.legal_views || []).join('；')], ['调度', JSON.stringify(f0.config)]])));
+    if (f0.program) out.push(card('冻结的 ConstructProgram（只读一个输入网格；不含 ObjectRef / 观测值 / case 索引）', h('pre', { text: f0.program.text }), kv([['constructor', f0.program.constructor], ['program id', f0.program.program_id], ['cost', f0.program.cost + ' ' + JSON.stringify(f0.program.cost_parts)], ['provenance', f0.program.provenance]])));
+    out.push(card('搜索族（每族：生成 / 执行 / 前缀拒绝 / 拟合 / 首个拟合位置 / 截断）', h('div', { class: 'scroll', id: 'f0-families' }, table(['family', 'status', 'generated', 'evaluated', 'prefix_rejected', 'fits', 'first_fit', 'truncated', 'rejections'], (f0.families || []).map(function (f) {
+      return [f.family, chip(f.status, f.status === 'Implemented' ? 'ok' : 'warn'), f.generated, f.evaluated, f.prefix_rejected, f.fits, f.first_fit_position == null ? '—' : f.first_fit_position + ' (global ' + f.first_fit_global_position + ')', String(f.budget_truncated), JSON.stringify(f.rejections)]; })))));
+    out.push(card('选择器证据：GroupObserved（输出外观多重集相等，只用于调度）→ ExecutableSelect（输入可执行，每 case 非空）', h('div', { class: 'scroll', id: 'f0-selections' }, table(['view', 'predicate', '每 case 个数', 'ObservedAppearanceMatch', 'ExecutableSelect', 'unique', 'DAG 剪枝'], (f0.selections || []).map(function (s) {
+      return [s.view, s.predicate, (s.counts || []).join(','), chip(String(s.observed_appearance_match), s.observed_appearance_match ? 'ok' : ''), String(s.executable_select_witness), JSON.stringify(s.unique), s.dag_pruned == null ? '—' : s.dag_pruned]; })))));
+    var dag = f0.abstraction_dag || {};
+    out.push(card('谓词抽象偏序 DAG（只含有证明的边；训练签名相等只是桶）', kv([['nodes', (dag.nodes || []).join('；')], ['pruned selections', dag.pruned_selections], ['complete program order', dag.complete_program_order]]),
+      h('div', { class: 'scroll', id: 'f0-dag' }, table(['specific', 'general', 'proof', 'model check'], (dag.proven_edges || []).map(function (e) { return [e.specific, e.general, e.proof, JSON.stringify(e.bounded_model_check)]; })))));
+    out.push(card('Witness 链：Selector → Relation → Order → Placement → Render（exact 标志是唯一读取目标的位置）', h('div', { class: 'scroll', id: 'f0-witness' }, table(['pair', 'selected refs', 'relation', 'order', 'anchor', 'placements', 'canvas / bg', 'exact'], (f0.witness_chain || []).map(function (w) {
+      if (w.error) return [w.pair_index, '—', w.error, '—', '—', '—', '—', chip('error', 'bad')];
+      var c = w.chain;
+      return [w.pair_index, (c.selected || []).join(','), c.relation ? c.relation.axis + '：' + c.relation.witness : '—', (c.order || []).join('→'), (c.anchor || []).join(',') + ' ' + c.anchor_witness, (c.placements || []).map(function (p) { return '#' + p.ref + '@' + p.origin.join(',') + ' ' + p.component + ' ' + p.pixels + 'px'; }).join('；'), (c.canvas || []).join('×') + ' / ' + c.background, chip(w.exact ? 'exact' : 'mismatch', w.exact ? 'ok' : 'bad')]; })))));
+    if (f0.alternatives && f0.alternatives.length) out.push(card('保留的训练精确备选（语义不同的 AST 不合并）', h('div', { class: 'scroll', id: 'f0-alts' }, table(['executed index', 'cost', 'evidence', 'program'], f0.alternatives.map(function (a) { return [a.executed_index, a.cost, (a.evidence || []).join(','), a.program.text]; })))));
+    out.push(card('访问顺序（前 64 个执行的完整程序）与拒绝样本', h('div', { class: 'scroll', id: 'f0-visits' }, table(['index', 'family', 'program'], (f0.visit_order || []).map(function (v) { return [v.executed_index, v.family, v.text]; }))), h('div', { class: 'scroll', id: 'f0-rejects' }, table(['family', 'program / prefix', 'reason'], (f0.reject_samples || []).map(function (r) { return [r.family, r.program, r.reason]; })))));
     return out;
   }
   function viewDerivation() {
