@@ -7,6 +7,7 @@ import Synthesis.Collection.Construct.Search
 import Synthesis.Collection.Construct.Evidence
 import Synthesis.Collection.Output.MapConstruct (Component(..), ColourSpec(..))
 import Synthesis.Collection.Geometry.View (ViewId(..), BackgroundHypothesis(..))
+import Synthesis.Collection.Geometry.Cover (Rect(..))
 import Synthesis.Collection.Front (Config(..), frontSearch, Mode(..), program, runProgram, progConstruct, graph, constructRun)
 import ARC.StageDEvaluate (configByNameD)
 import ARC.ConstructMechanism
@@ -93,6 +94,13 @@ main=do
   assert "CanvasAsInput: pixels outside the input canvas are a LayoutError (the shared renderer alone would drop them)" (case runConstruct (mkConstructProgram "t" (Pack hollowSet Horizontal SortByMin (GapLiteral 6) (AnchorLiteral 0 0) AlignMin CanvasAsInput (BgLiteral 0))) twin of Left (LayoutError m)->"OutsideCanvas" `isInfixOf` m; _->False)
   assert "BgFromView under NoBackground is a ViewError" (case runConstruct (mkConstructProgram "t" (Pack (FilterSet IsHollow (ExtractObjects (BackgroundView NoBackground))) Horizontal SortByMin (GapLiteral 0) (AnchorLiteral 0 0) AlignMin TightBounds BgFromView)) twin of Left (ViewError _)->True; _->False)
   assert "empty selection is a SelectionError, not an empty grid" (case runConstruct (mkConstructProgram "t" (Pack (FilterSet (ColourIs 9) (ExtractObjects LegacyView)) Horizontal SortByMin (GapLiteral 0) (AnchorLiteral 0 0) AlignMin TightBounds (BgLiteral 0))) twin of Left (SelectionError _)->True; _->False)
+  -- 5b. the direct painter agrees with the unchanged E4 template renderer on every execution below
+  let agrees p grd=case runConstruct p grd of
+        Right e->renderViaTemplate (exCanvas e) (exBackground e) (exPlaced e)==Right (exGrid e)
+        Left _->True
+  assert "differential: paintPlaced == renderScene(template) on pack programs (gap 0/1, anchors, backgrounds, shifted and permuted inputs)" (all (\(p,grd)->agrees p grd) [(packP,twin),(packGap,twin),(packP,shifted),(packP,diag),(packGap,nested)])
+  assert "differential: overlap is a RenderError in the painter exactly where the template renderer rejects it" (let ov=[Placed (ObjectRef 0) 3 ring (0,0) (Rect 0 0 2 2) "a",Placed (ObjectRef 1) 5 (S.map (\(Coord x y)->Coord (x+1) y) ring) (1,0) (Rect 0 0 2 2) "b"] in isLeft (paintPlaced (Dimensions 4 3) 0 ov) && isLeft (renderViaTemplate (Dimensions 4 3) 0 ov))
+  assert "differential: direct component pixels == E5 componentObject pixels for every component on every object of two scenes" (and [fmap (map (\(_,c,px)->(c,px))) (placeComponents [comp] o)==fmap (map (\(_,c,px)->(c,px))) (placeComponentsViaE5 [comp] o) | o<-objs twin++objs nested, comp<-[KeepSource SourceColour,KeepSource (ConstColour 4),FillBBox 0 SourceColour,FillBBox 1 (ConstColour 2),ShellAround 1 SourceColour,ShellAround 2 (ConstColour 7),FillInterior (ConstColour 1)]])
   -- 6. Place semantics with E5 components
   let placeP=mkConstructProgram "t" (Place (SelectUnique SmallestArea (ExtractObjects LegacyView)) [KeepSource SourceColour,ShellAround 1 (ConstColour 4)] (AnchorLiteral 0 0) TightBounds (BgLiteral 0))
   assert "place: unique smallest object kept with a thickness-1 shell, re-anchored at (0,0)" (fmap (rows . exGrid) (runConstruct placeP twin)==Right [[4,4,4,4],[4,5,5,4],[4,5,5,4],[4,4,4,4]])

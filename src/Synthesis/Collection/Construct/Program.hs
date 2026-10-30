@@ -27,8 +27,8 @@
 module Synthesis.Collection.Construct.Program
   ( SetExpr(..), UniqueSel(..), RefExpr(..), AxisExpr(..), OrderExpr(..), GapExpr(..), AnchorExpr(..), CanvasExpr(..), BgExpr(..), AlignExpr(..)
   , Constructor(..), ConstructProgram(..), constructVersion, mkConstructProgram
-  , Env, envFor, envScene, evalSet, evalRef, resolveAxis, orderObjects, packOrigins, placeComponents
-  , Placed(..), Execution(..), runConstruct, runConstructSeeded, runConstructEnv, runConstructProgram
+  , Env, envFor, envScene, evalSet, evalRef, resolveAxis, orderObjects, packOrigins, placeComponents, placeComponentsViaE5
+  , Placed(..), Execution(..), runConstruct, runConstructSeeded, runConstructEnv, runConstructProgram, paintPlaced, renderViaTemplate
   , programKind, programFamily, programText, programJSON, programCost, programCostParts, setText, refText, setView, refView
   , executionJSON
   ) where
@@ -146,8 +146,26 @@ packOrigins ax gap (ax0,ay0) os=go (if ax==AX then ax0 else ay0) os
 data Placed = Placed { plRef :: ObjectRef, plColour :: Int, plPixels :: PixelSet, plOrigin :: (Int,Int), plSourceBounds :: Rect, plComponent :: String } deriving (Eq,Show)
 
 -- Absolute pixels of the E5 components of one object (at the object's own position).
+-- The pixel sets are computed directly from the object (KeepSource = own pixels, FillBBox k = bounding box grown by k,
+-- ShellAround k = ring of thickness k around the bounding box, FillInterior = bounding-box cells the object does not
+-- cover); `placeComponentsViaE5` goes through the unchanged E5 constructor and is kept for the differential unit test.
 placeComponents :: [Component] -> SceneObj -> Either ConstructError [(String,Int,PixelSet)]
 placeComponents comps o=fmap concat (sequence [one c | c<-comps])
+  where
+    Rect x0 y0 x1 y1=soBounds o
+    colourOf k=case k of SourceColour->soColour o; ConstColour c->c
+    box k=S.fromList [Coord x y | x<-[x0-k..x1+k], y<-[y0-k..y1+k]]
+    one c=case c of
+      KeepSource k->Right [(compText c,colourOf k,soPixels o) | not (S.null (soPixels o))]
+      FillBBox n k->Right [(compText c,colourOf k,box n)]
+      ShellAround n k | n<1->Left (LayoutError "ShellAround needs thickness >= 1")
+                      | otherwise->Right [(compText c,colourOf k,S.difference (box n) (box 0))]
+      FillInterior k->let px=S.difference (box 0) (soPixels o) in Right [(compText c,colourOf k,px) | not (S.null px)]
+    compText c=case c of KeepSource k->"KeepSource"++colT k; FillBBox n k->"FillBBox(+"++show n++")"++colT k; ShellAround n k->"ShellAround("++show n++")"++colT k; FillInterior k->"FillInterior"++colT k
+    colT k=case k of SourceColour->"[source colour]"; ConstColour x->"[colour "++show x++"]"
+
+placeComponentsViaE5 :: [Component] -> SceneObj -> Either ConstructError [(String,Int,PixelSet)]
+placeComponentsViaE5 comps o=fmap concat (sequence [one c | c<-comps])
   where
     one c=case componentObject c (sceneObjInfo o) of
       Left e->Left (LayoutError ("component "++show c++": "++e))
@@ -157,9 +175,7 @@ placeComponents comps o=fmap concat (sequence [one c | c<-comps])
         local<-either (Left . LayoutError) Right (evalShape sh)
         px<-either (Left . LayoutError) Right (evalInt M.empty (otX ob)); py<-either (Left . LayoutError) Right (evalInt M.empty (otY ob))
         colour<-case otColour ob of CLit k->Right k; _->Left (LayoutError "component colour is not a literal")
-        Right [(compText c,colour,S.map (\(Coord x y)->Coord (x+px) (y+py)) local)]
-    compText c=case c of KeepSource k->"KeepSource"++colT k; FillBBox n k->"FillBBox(+"++show n++")"++colT k; ShellAround n k->"ShellAround("++show n++")"++colT k; FillInterior k->"FillInterior"++colT k
-    colT k=case k of SourceColour->"[source colour]"; ConstColour x->"[colour "++show x++"]"
+        Right [(show c,colour,S.map (\(Coord x y)->Coord (x+px) (y+py)) local)]
 
 data Execution = Execution
   { exScene :: InputScene, exSelected :: [SceneObj], exAxis :: Maybe (Axis,String), exOrder :: [ObjectRef], exAnchor :: (Int,Int), exAnchorWitness :: String
@@ -218,10 +234,25 @@ runConstructEnv env prog=
       bg<-case bgE of
         BgLiteral c->Right c
         BgFromView->maybe (Left (ViewError ("BgFromView: "++viewText (isView sc)++" has no background colour"))) Right (isBackground sc)
-      let objsT=[TSingle (TPlace sh (CLit (plColour p)) (ILit x) (ILit y)) | p<-placed, Just (sh,x,y)<-[maskToShape (plPixels p)]]
-          sceneT=TCanvas (ILit (gridWidth dims)) (ILit (gridHeight dims)) (BgLit bg) objsT
-      r<-either (Left . RenderError) Right (renderScene sceneT M.empty)
-      Right (Execution sc selected axisW order anchor anchorW placed dims bg (rdGrid r))
+      g<-paintPlaced dims bg placed
+      Right (Execution sc selected axisW order anchor anchorW placed dims bg g)
+
+-- Direct painter with the E4 renderer's pixel semantics (pairwise disjoint objects, canvas 1..30, background fill;
+-- outside pixels were already rejected above).  `renderViaTemplate` is the template-AST path through the unchanged E4
+-- renderer, kept for the differential unit test that checks both agree.
+paintPlaced :: Dimensions -> Int -> [Placed] -> Either ConstructError Grid
+paintPlaced dims bg placed=do
+  let Dimensions w h=dims
+  if w<1 || h<1 || w>30 || h>30 then Left (RenderError ("canvas "++show (w,h)++" outside 1..30")) else Right ()
+  let sets=map plPixels placed
+      total=sum (map S.size sets); union=S.unions sets
+  if S.size union/=total then Left (RenderError ("objects overlap on "++show (total-S.size union)++" pixels (constructions place disjoint objects)")) else Right ()
+  let painted=M.unions [M.fromSet (const (plColour p)) (plPixels p) | p<-placed]
+  either (Left . RenderError) Right (mkGrid [[M.findWithDefault bg (Coord x y) painted | x<-[0..w-1]] | y<-[0..h-1]])
+renderViaTemplate :: Dimensions -> Int -> [Placed] -> Either String Grid
+renderViaTemplate dims bg placed=
+  let objsT=[TSingle (TPlace sh (CLit (plColour p)) (ILit x) (ILit y)) | p<-placed, Just (sh,x,y)<-[maskToShape (plPixels p)]]
+  in rdGrid <$> renderScene (TCanvas (ILit (gridWidth dims)) (ILit (gridHeight dims)) (BgLit bg) objsT) M.empty
 
 -- ---------------------------------------------------------------- kind / text / cost / JSON
 

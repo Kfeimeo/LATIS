@@ -15,9 +15,9 @@ import Synthesis.Collection.Geometry.View (ViewId(..), viewText, viewRegions, al
 import Synthesis.Collection.Geometry.Cover (boundsOfPixels, BoundsE(..))
 import Synthesis.Collection.Output.InputCtx (ObjInfo(..))
 import Synthesis.Collection.Construct.Types
+import Synthesis.Collection.Construct.Mask (componentsOf)
 import Synthesis.Collection.Diagnostics (jstr, jobj, jarr, jmaybe)
 import qualified Data.Map.Strict as M
-import qualified Data.Set as S
 import Data.List (sortOn)
 
 -- The scene of a view; Left when the view's background hypothesis is not applicable.
@@ -29,7 +29,7 @@ extractSceneSeeded :: Maybe Int -> ViewId -> Grid -> Either ConstructError Input
 extractSceneSeeded seed v g=case viewRegions v g of
   Left e->Left (ViewError (viewText v++": "++e))
   Right vr->
-    let objs=[SceneObj (ObjectRef i) (colourOf r) (rgPixels r) b | r<-vrRegions vr, PixelBounds b<-[boundsOfPixels (rgPixels r)], let i=rgId r]
+    let objs=[mkSceneObj (ObjectRef i) (colourOf r) (rgPixels r) b | r<-vrRegions vr, PixelBounds b<-[boundsOfPixels (rgPixels r)], let i=rgId r]
         relabel=case seed of
           Nothing->objs
           Just s->let n=length objs; keys=take n (tail (iterate (\x->(x*1103515245+12345) `mod` 2147483648) (abs s+1)))
@@ -54,18 +54,6 @@ viewsOfOutput g=legalViewsFor [g]
 data OutputBag = OutputBag { obView :: ViewId, obBag :: Bag, obBackground :: Maybe Int, obObjects :: [SceneObj] } deriving (Eq,Show)
 outputBags :: Grid -> [OutputBag]
 outputBags g=[OutputBag v (bagOf (sceneObjects sc)) (isBackground sc) (sceneObjects sc) | v<-LegacyView:allBackgroundViews, Right sc<-[extractScene v g]]
-
--- 4-connected components of a pixel set (used by the hollow predicates and tests).
-componentsOf :: S.Set Coord -> [S.Set Coord]
-componentsOf px=go px
-  where
-    go remaining=case S.minView remaining of
-      Nothing->[]
-      Just (p,_)->let comp=flood remaining S.empty [p] in comp:go (S.difference remaining comp)
-    flood _ seen []=seen
-    flood px' seen (p:queue)
-      | S.member p seen || not (S.member p px') = flood px' seen queue
-      | otherwise = flood px' (S.insert p seen) ([add p (Vec dx dy) | (dx,dy)<-[(1,0),(-1,0),(0,1),(0,-1)]]++queue)
 
 sceneJSONF0 :: InputScene -> String
 sceneJSONF0 sc=jobj [("view",jstr (viewText (isView sc))),("canvas",jarr [show (gridWidth (isCanvas sc)),show (gridHeight (isCanvas sc))]),("background",jmaybe show (isBackground sc))

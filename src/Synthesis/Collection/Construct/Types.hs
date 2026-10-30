@@ -16,7 +16,7 @@
 --                overlap, view unavailable, scope, NotImplemented); the
 --                executor never falls back to a default on any of them.
 module Synthesis.Collection.Construct.Types
-  ( ObjectRef(..), refIndex, SceneObj(..), objArea, objWidth, objHeight, objRight, objBottom, objMin, objMax
+  ( ObjectRef(..), refIndex, SceneObj(..), mkSceneObj, objArea, objWidth, objHeight, objRight, objBottom, objMin, objMax
   , Appearance(..), appearanceOf, Bag, bagOf, bagText, bagJSON, BagSummary, bagSummary, bagSummaryJSON, bagSize
   , InputScene(..), sceneObjects
   , ConstructError(..), errorKind, errorText
@@ -26,6 +26,7 @@ module Synthesis.Collection.Construct.Types
 import Latent.Grid
 import Synthesis.Collection.Geometry.View (ViewId(..))
 import Synthesis.Collection.Geometry.Cover (PixelSet, Rect(..), pixelSetNormalize)
+import Synthesis.Collection.Construct.Mask (isHollowMask, isHollowRectangleMask, isSolidRectangleMask)
 import Synthesis.Collection.Diagnostics (jstr, jobj, jarr)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -34,7 +35,11 @@ newtype ObjectRef = ObjectRef Int deriving (Eq,Ord,Show)
 refIndex :: ObjectRef -> Int
 refIndex (ObjectRef i)=i
 
-data SceneObj = SceneObj { soRef :: ObjectRef, soColour :: Int, soPixels :: PixelSet, soBounds :: Rect } deriving (Eq,Show)
+-- The three structural facts are lazy fields computed once per instance (every
+-- candidate execution reads them instead of recomputing the hole components).
+data SceneObj = SceneObj { soRef :: ObjectRef, soColour :: Int, soPixels :: PixelSet, soBounds :: Rect, soHollow :: Bool, soHollowRect :: Bool, soSolidRect :: Bool } deriving (Eq,Show)
+mkSceneObj :: ObjectRef -> Int -> PixelSet -> Rect -> SceneObj
+mkSceneObj r c px b=SceneObj r c px b (isHollowMask px) (isHollowRectangleMask px) (isSolidRectangleMask px)
 objArea :: SceneObj -> Int
 objArea=S.size . soPixels
 objWidth, objHeight, objRight, objBottom :: SceneObj -> Int

@@ -27,9 +27,9 @@ module Synthesis.Collection.Construct.Predicate
 
 import Latent.Grid
 import Synthesis.Collection.Geometry.View (ViewId(..))
-import Synthesis.Collection.Geometry.Cover (PixelSet, Rect(..), boundsOfPixels, BoundsE(..))
+import Synthesis.Collection.Geometry.Cover (Rect(..), boundsOfPixels, BoundsE(..))
 import Synthesis.Collection.Construct.Types
-import Synthesis.Collection.Construct.Scene (componentsOf)
+import Synthesis.Collection.Construct.Mask (holesOfMask, isHollowMask, isHollowRectangleMask, isSolidRectangleMask)
 import Synthesis.Collection.Diagnostics (jstr, jobj, jarr, jbool)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -38,44 +38,15 @@ import Data.List (nub)
 data Pred = PAll | IsHollow | IsHollowRectangle | IsSolidRectangle | ColourIs Int | ColourIsNot Int | TouchesCanvasBorder | NotTouchesCanvasBorder | PAnd Pred Pred
   deriving (Eq,Ord,Show)
 
--- ---------------------------------------------------------------- mask semantics (pure)
-
--- Components of (bbox \ mask) that touch no side of the bbox.
-holesOfMask :: PixelSet -> [S.Set Coord]
-holesOfMask px=case boundsOfPixels px of
-  EmptyBounds->[]
-  PixelBounds (Rect x0 y0 x1 y1)->
-    let box=S.fromList [Coord x y | x<-[x0..x1], y<-[y0..y1]]
-        empty=S.difference box px
-        touches c=any (\(Coord x y)->x==x0 || x==x1 || y==y0 || y==y1) (S.toList c)
-    in [c | c<-componentsOf empty, not (touches c)]
-
-isHollowMask :: PixelSet -> Bool
-isHollowMask=not . null . holesOfMask
-
-isHollowRectangleMask :: PixelSet -> Bool
-isHollowRectangleMask px=case boundsOfPixels px of
-  EmptyBounds->False
-  PixelBounds (Rect x0 y0 x1 y1)->
-    let box=S.fromList [Coord x y | x<-[x0..x1], y<-[y0..y1]]
-        empty=S.difference box px
-    in not (S.null empty) && case boundsOfPixels empty of
-         EmptyBounds->False
-         PixelBounds (Rect a b c d)->a>x0 && b>y0 && c<x1 && d<y1 && S.size empty==(c-a+1)*(d-b+1)
-
-isSolidRectangleMask :: PixelSet -> Bool
-isSolidRectangleMask px=case boundsOfPixels px of
-  EmptyBounds->False
-  PixelBounds (Rect x0 y0 x1 y1)->S.size px==(x1-x0+1)*(y1-y0+1)
-
 -- ---------------------------------------------------------------- evaluation
+-- (the pure mask semantics live in Construct.Mask and are cached per object instance)
 
 evalPred :: InputScene -> Pred -> SceneObj -> Bool
 evalPred sc p o=case p of
   PAll->True
-  IsHollow->isHollowMask (soPixels o)
-  IsHollowRectangle->isHollowRectangleMask (soPixels o)
-  IsSolidRectangle->isSolidRectangleMask (soPixels o)
+  IsHollow->soHollow o
+  IsHollowRectangle->soHollowRect o
+  IsSolidRectangle->soSolidRect o
   ColourIs c->soColour o==c
   ColourIsNot c->soColour o/=c
   TouchesCanvasBorder->touches
@@ -139,7 +110,7 @@ modelUniverse n=[ (InputScene LegacyView (Dimensions n n) (Just 0) (M.singleton 
                 | colour<-[1,2], bits<-[1..2^(n*n)-1 :: Int]
                 , let px=S.fromList [Coord x y | k<-[0..n*n-1], odd (bits `div` (2^k)), let x=k `mod` n, let y=k `div` n]
                 , PixelBounds b<-[boundsOfPixels px]
-                , let o=SceneObj (ObjectRef 0) colour px b ]
+                , let o=mkSceneObj (ObjectRef 0) colour px b ]
 
 boundedModelCheck :: Int -> RefinementEdge -> Maybe (InputScene,SceneObj)
 boundedModelCheck n e=case [u | u@(sc,o)<-modelUniverse n, evalPred sc (reSpecific e) o, not (evalPred sc (reGeneral e) o)] of

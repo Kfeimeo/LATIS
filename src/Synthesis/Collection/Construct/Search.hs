@@ -272,15 +272,19 @@ searchConstruct cfg pairs
           objs=[either (const Nothing) (Just . snd) (evalRef env ref) | env<-envs]
       in case sequence objs of
            Nothing->[Reject familyPlace ("SelectionError/NotUnique: "++refText ref++" is not unique on every case")]
-           Just os->concat [compBranch ref os comps | comps<-componentLists]
+           Just os->
+             -- single components are computed once per (reference, case); a component list is the concatenation
+             let single=M.fromList [(c,[placeComponents [c] o | o<-os]) | c<-allComponents]
+                 partsFor comps=[fmap concat (sequence [single M.! c !! j | c<-comps]) | j<-[0..length os-1]]
+             in concat [compBranch ref os comps (partsFor comps) | comps<-componentLists]
     colourSpecs=SourceColour:[ConstColour c | c<-outColours]
+    allComponents=[KeepSource c | c<-colourSpecs]++[FillBBox k c | k<-[0,1], c<-colourSpecs]++[ShellAround k c | k<-[1,2], c<-colourSpecs]++[FillInterior c | c<-colourSpecs]
     componentLists=
-      let keep=[KeepSource c | c<-colourSpecs]; fills=[FillBBox k c | k<-[0,1], c<-colourSpecs]; shells=[ShellAround k c | k<-[1,2], c<-colourSpecs]; interiors=[FillInterior c | c<-colourSpecs]
+      let keep=[c | c@KeepSource{}<-allComponents]; fills=[c | c@FillBBox{}<-allComponents]; shells=[c | c@ShellAround{}<-allComponents]; interiors=[c | c@FillInterior{}<-allComponents]
       in [[k] | k<-keep]++[[f] | f<-fills]++[[sh] | sh<-shells]++[[i] | i<-interiors]
          ++[[k,sh] | k<-keep, sh<-shells]++[[k,i] | k<-keep, i<-interiors]++[[sh,i] | sh<-shells, i<-interiors]++[[k,sh,i] | k<-keep, sh<-shells, i<-interiors]
-    compBranch ref os comps=
-      let parts=[placeComponents comps o | o<-os]
-      in case [e | Left e<-parts] of
+    compBranch ref os comps parts=
+      case [e | Left e<-parts] of
            (e:_)->[Reject familyPlace ("ComponentError: "++show comps++": "++errorText e)]
            []->
              let pxs=[S.unions [px | (_,_,px)<-p] | Right p<-parts]

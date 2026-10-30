@@ -179,10 +179,13 @@ instancesF0 seeds=[InstanceF0 f s (train f s) (held f s) (note f) | f<-[minBound
         let bs=boxesFor s i (2+(i `mod` 2))
         in if odd s then (hscene s i bs,packGrid AX 0 (0,0) 8 Nothing (objsOf bs))
            else let bg=[7,8,9,5]!!i
-                    xs=scanl (\x (w,_,_)->x+w+1) 1 bs
-                    cells=concat [at x (1+((i+k) `mod` 2)) (boxObj w h c) | ((w,h,c),x,k)<-zip3 bs xs [0..]]
-                    distractors=solid 2 9 2 2 (col s 5)++solid 7 10 3 1 (col s 6)
-                in (grid 16 13 bg (cells++distractors),packGrid AX 0 (0,0) bg Nothing (objsOf bs))
+                    -- no object may carry the background colour of its case (it would vanish into the background)
+                    fixc c=if c==bg then (if bg==9 then 1 else bg+1) else c
+                    bs'=[(w,h,fixc c) | (w,h,c)<-bs]
+                    xs=scanl (\x (w,_,_)->x+w+1) 1 bs'
+                    cells=concat [at x (1+((i+k) `mod` 2)) (boxObj w h c) | ((w,h,c),x,k)<-zip3 bs' xs [0..]]
+                    distractors=solid 2 9 2 2 (fixc (col s 5))++solid 7 10 3 1 (fixc (col s 6))
+                in (grid 16 13 bg (cells++distractors),packGrid AX 0 (0,0) bg Nothing (objsOf bs'))
       ProvenanceAndNoTestLeakage->let bs=boxesFor s (i+2) (2+((i+1) `mod` 2)) in (hscene s i bs,packH (objsOf bs))
       NonTrivialCrossObjectRelation->
         let bs=boxesFor s i 2; m=col s (4+i); (mx,my)=(1+(i `mod` 3),7+(i `mod` 2))
