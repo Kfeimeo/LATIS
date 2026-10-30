@@ -59,7 +59,7 @@ Constructor = Pack{source,axis,order,gap,anchor,align=AlignMin,canvas,bg}
 3. Pack 族：对每个非空选择 × 轴（关系轴优先，其后字面量）：逐 case 解析轴与序，失败 → 前缀拒绝（`AxisError/AmbiguousAxis` 等）；gap 候选 = 观测 gap（仅当 `ccSetObservation` 且 Bag 匹配且可推导）优先，之后 0..3；`TightBounds` 的 anchor 由 `dims(O_j) - extent_j` 推导（各 case 必须相同且非负，否则 `TightBoundsDimsMismatch` 拒绝）；`CanvasAsInput` 的 anchor = 观测 anchor / (0,0) / `AnchorFromObject r`（r 来自各 case 唯一的 ≤16 个引用）；背景由放置像素以外的残差颜色推导（必须单色，否则 `ResidualNotUniform`），候选 `BgFromView`、`BgLiteral c`。
 4. Place 族：各 case 唯一的 (view, pred, selector) × 组件列表（E5 的单/双/三组件组合，颜色 Source 或公共输出颜色）× anchor（TightBounds 推导 / KeepSource(需逐像素一致，sound) / FromObject）× 推导背景。
 5. 只有完整程序被执行（`runConstructEnv` 共享每输入一次的抽取环境），逐 case 渲染并与 `O_j` 比较，首个失败 case 即停；`executed`、`prefix_rejected`、`renders`、`selection_evaluations` 分别记账；所有前缀拒绝都是“该前缀下不存在训练精确程序”的 sound 推导。
-6. 调度：`GroupFirst`（Pack 先用至多 75% 预算，再 Place，再回 Pack）、`IndividualFirst`（对称）、`FairInterleave`（按已执行数交替）；预算 2000 个完整程序/题；首个拟合后再执行最多 300 个程序收集备选（上限 64 个），语义不同的 AST 一律保留，不按训练签名合并。
+6. 调度：两族各是惰性候选流（只有被调度器拉取的项才被生成、计数和计费）。`GroupFirst`（Pack 先用至多 75% 预算，再 Place，再回 Pack）、`IndividualFirst`（对称）、`FairInterleave`（按已执行数交替）；预算 2000 个完整程序/题、每族 20,000 个前缀推导；首个拟合后再执行最多 300 个程序收集备选（上限 64 个），语义不同的 AST 一律保留，不按训练签名合并。某族在仍有候选时被任一预算截断即为 `BudgetTruncated`，绝不报告为 NoFit。
 7. 未实现族以 `NotImplemented` 列在 `families` 中：`GroupPreserve+Transform`、`MapEach+Construct`、`Compose/MultiSource`；绝不声称穷尽。
 
 `exhaustiveness`：未截断且无拟合 → `ProvenExhausted(implemented families, bounded predicate universe, gaps 0..maxGap)`；截断 → `ProvenNotExhausted`。
