@@ -422,6 +422,8 @@ def ev_int(env, b, i):
         return len(ev_set(env, i['set'])[2])
     if k == 'NumColours':
         return len({o['colour'] for o in ev_set(env, i['set'])[2]})
+    if k == 'Neg':
+        return -ev_int(env, b, i['value'])
     _, o = ev_obj(env, b, i['object'])
     return o['x1'] - o['x0'] + 1 if k == 'Width' else o['y1'] - o['y0'] + 1
 
@@ -454,6 +456,20 @@ def part_rect(grid, axis, n, i):
                 raise F1Error('Part separator not uniform')
         return place(i * (p + 1), p)
     raise F1Error('Part not divisible')
+
+
+# The eight symmetries of the square acting on a cell of a w x h frame (independent of the
+# Haskell table; a quarter turn or a transposition yields an h x w frame).
+D4_POINT = {
+    'FlipX': lambda w, h, x, y: (w - 1 - x, y),
+    'FlipY': lambda w, h, x, y: (x, h - 1 - y),
+    'Rot180': lambda w, h, x, y: (w - 1 - x, h - 1 - y),
+    'Transpose': lambda w, h, x, y: (y, x),
+    'Rot90': lambda w, h, x, y: (h - 1 - y, x),
+    'Rot270': lambda w, h, x, y: (y, w - 1 - x),
+    'AntiTranspose': lambda w, h, x, y: (h - 1 - y, w - 1 - x),
+}
+D4_SWAPS = {'Transpose', 'Rot90', 'Rot270', 'AntiTranspose'}
 
 
 def ev_shape(env, b, s):
@@ -491,11 +507,37 @@ def ev_shape(env, b, s):
         if op == 'RowBand':
             return (cw, ch, frozenset((x, y) for x in range(cw) for y in range(o['y0'], o['y1'] + 1)))
         return (cw, ch, frozenset((x, y) for x in range(o['x0'], o['x1'] + 1) for y in range(ch)))
+    if op == 'Transform':
+        w, h, cells = ev_shape(env, b, s['shape'])
+        point = D4_POINT.get(s['element'])
+        if point is None:
+            raise F1Error('unknown D4 element ' + str(s['element']))
+        swaps = s['element'] in D4_SWAPS
+        return ((h, w) if swaps else (w, h)) + (frozenset(point(w, h, x, y) for x, y in cells),)
+    if op == 'Translate':
+        w, h, cells = ev_shape(env, b, s['shape'])
+        dx, dy = ev_int(env, b, s['dx']), ev_int(env, b, s['dy'])
+        moved = frozenset((x + dx, y + dy) for x, y in cells)
+        if any(not (0 <= x < w and 0 <= y < h) for x, y in moved):
+            raise F1Error('TranslateOutsideFrame')
+        return (w, h, moved)
     l, r = ev_shape(env, b, s['left']), ev_shape(env, b, s['right'])
-    if op in ('Union', 'Diff'):
+    if op in ('Union', 'Diff', 'Intersect'):
         if l[:2] != r[:2]:
             raise F1Error('FrameMismatch')
-        return (l[0], l[1], l[2] | r[2] if op == 'Union' else l[2] - r[2])
+        return (l[0], l[1], l[2] | r[2] if op == 'Union' else l[2] - r[2] if op == 'Diff' else l[2] & r[2])
+    if op == 'Concat':
+        if s['axis'] == 'X':
+            if l[1] != r[1]:
+                raise F1Error('FrameMismatch')
+            if l[0] + r[0] > 30:
+                raise F1Error('Concat frame')
+            return (l[0] + r[0], l[1], l[2] | frozenset((x + l[0], y) for x, y in r[2]))
+        if l[0] != r[0]:
+            raise F1Error('FrameMismatch')
+        if l[1] + r[1] > 30:
+            raise F1Error('Concat frame')
+        return (l[0], l[1] + r[1], l[2] | frozenset((x, y + l[1]) for x, y in r[2]))
     if op == 'Mul':
         if l[0] * r[0] > 30 or l[1] * r[1] > 30:
             raise F1Error('Mul frame')
@@ -526,24 +568,28 @@ def ev_coord(env, b, axis, ext, c):
 
 
 def run(prog, grid, reverse=False):
+    # A one-layer program carries scope / shape / colour / position itself; a multi-layer scene
+    # carries them per layer.  Layers are unordered: every binding of every layer paints on the
+    # same canvas and two paints of one cell with different colours are an error.
     env = Env(grid, reverse)
-    sc = prog['scope']
-    if sc['kind'] == 'Once':
-        binds = [None]
-    elif sc['kind'] == 'With':
-        binds = [ev_obj(env, None, sc['object'])]
-    else:
-        view, _, objs = ev_set(env, sc['set'])
-        if not objs:
-            raise F1Error('MapEach empty')
-        binds = [(view, o) for o in objs]
     paints = []
-    for b in binds:
-        w, h, cells = ev_shape(env, b, prog['shape'])
-        col = ev_col(env, b, prog['colour'])
-        x = ev_coord(env, b, 0, w, prog['position'][0])
-        y = ev_coord(env, b, 1, h, prog['position'][1])
-        paints.append(((w, h), col, (x, y), frozenset((a + x, d + y) for a, d in cells)))
+    for layer in (prog['layers'] if 'layers' in prog else [prog]):
+        sc = layer['scope']
+        if sc['kind'] == 'Once':
+            binds = [None]
+        elif sc['kind'] == 'With':
+            binds = [ev_obj(env, None, sc['object'])]
+        else:
+            view, _, objs = ev_set(env, sc['set'])
+            if not objs:
+                raise F1Error('MapEach empty')
+            binds = [(view, o) for o in objs]
+        for b in binds:
+            w, h, cells = ev_shape(env, b, layer['shape'])
+            col = ev_col(env, b, layer['colour'])
+            x = ev_coord(env, b, 0, w, layer['position'][0])
+            y = ev_coord(env, b, 1, h, layer['position'][1])
+            paints.append(((w, h), col, (x, y), frozenset((a + x, d + y) for a, d in cells)))
     if prog['canvas'] == 'AsInput':
         cw, ch = env.canvas
     else:
@@ -611,11 +657,13 @@ def verify_run(run_dir):
         tid = rec_path.parent.parent.name
         cfg = rec_path.parent.name
         f1 = rec.get('f1')
-        if rec.get('program_kind') == 'constructive_f1_scene':
-            if not f1 or not f1.get('program'):
+        if rec.get('program_kind') in ('constructive_f1_scene', 'constructive_f1_layers'):
+            # a multi-layer scene is exported under "scene" (the one-layer "program" is null then)
+            hyp = (f1 or {}).get('program') or (f1 or {}).get('scene')
+            if not hyp:
                 out['failures'].append({'task': tid, 'config': cfg, 'why': 'F1 program kind without an F1 program'}); continue
             out['f1_programs'] += 1
-            r = check_program(f1['program'], train_of[tid])
+            r = check_program(hyp, train_of[tid])
             r.update(task=tid, config=cfg, haskell_train_exact=rec.get('train_exact'))
             ok = r['train_exact'] and r['permutation_invariant'] and r['leak_free'] and r['haskell_train_exact'] is True
             out['checked'].append(r)

@@ -91,14 +91,17 @@ data F1Config = F1Config
   , fcReferents :: Bool         -- input-grounded unique relational object queries
   , fcGeometry :: Bool          -- Transform(D4) / Translate / Concat / Intersect shape operators (normal forms only)
   , fcClasses :: Bool           -- observation classes: class-first prefixes, one evaluation / goal check per class (total-cost mode)
-  , fcClassMembers :: Int       -- structural interpretations kept per observation class in a class-first prefix
+  , fcClassMembers :: Int       -- class-first prefixes: 1 = the frozen number of slots, classes first (round robin);
+                                --   m > 1 = the first n classes with up to m structural interpretations each (up to n*m slots)
   , fcCostSlack :: Int          -- total-cost mode: keep searching until the frontier bound exceeds best + slack (a candidate window for selection)
   , fcLayers :: Int             -- 1 = one Paint layer; 2 = also residual-driven two-layer scenes when one layer has no fit
   , fcLayerBranches :: Int      -- distinct first-layer explanations (classes of painted cells) continued into a second layer
   , fcLayerPartials :: Int      -- first-layer partial fits collected
+  , fcSelect :: Bool            -- the F1 gate re-ranks the retained train-exact candidates (F1Select; training evidence only)
+  , fcSelectLoo :: Bool         -- ... with a leave-one-out report (about one more search)
   } deriving (Eq,Show)
 f1Off, f1ConstructCfg, f1FullCfg :: F1Config
-f1Off=F1Config F1Off False False True False False False 11 800 250000 60000 12000 20000000 24 16 False False False False 4 0 1 6 48
+f1Off=F1Config F1Off False False True False False False 11 800 250000 60000 12000 20000000 24 16 False False False False 1 0 1 6 48 False False
 f1ConstructCfg=f1Off {fcMode=F1Search}
 f1FullCfg=f1ConstructCfg {fcMono8=True,fcActivation=True,fcRefinement=True,fcOnDemand=True}
 f1TotalCostCfg :: F1Config
@@ -110,7 +113,7 @@ f1GeometryCfg, f1ClassCfg, f1LayeredCfg, f1NextCfg :: F1Config
 f1GeometryCfg=f1ReferentCfg {fcGeometry=True}
 f1ClassCfg=f1ReferentCfg {fcClasses=True}
 f1LayeredCfg=f1ReferentCfg {fcLayers=2}
-f1NextCfg=f1ReferentCfg {fcGeometry=True,fcClasses=True,fcLayers=2,fcCostSlack=2}
+f1NextCfg=f1ReferentCfg {fcGeometry=True,fcClasses=True,fcLayers=2,fcCostSlack=2,fcSelect=True}
 
 data F1Status = F1TrainExact | F1NoFit | F1Truncated | F1NoLegalView | F1NotAttempted | F1ShapeSidecar deriving (Eq,Show)
 f1StatusText :: F1Status -> String
@@ -233,7 +236,10 @@ searchF1Layered :: F1Config -> [(Grid,Grid)] -> F1Result
 searchF1Layered cfg pairs
   | frStatus single/=F1NoFit && frStatus single/=F1Truncated = single {frLayerNote="single layer: "++f1StatusText (frStatus single)}
   | otherwise = case scenes of
-      []->single {frLayerNote="no two-layer scene: "++show (length firsts)++" first-layer partial fits in "++show (length classesF)++" expanded classes",frLayerStats=stats}
+      []->single {frLayerNote="no two-layer scene: "++show (length firsts)++" first-layer partial fits, "++show (length classesF)++" of "++show (M.size classMap)++" classes continued",frLayerStats=stats
+                 ,frClassEvals=classEvalsAll,frClassHits=classHitsAll
+                 ,frStatus=if frStatus single==F1NoFit && (frStatus partial==F1Truncated || any (\(_,_,r)->frStatus r==F1Truncated) seconds) then F1Truncated else frStatus single
+                 ,frTruncReasons=nub (frTruncReasons single++["Layer:"++t | t<-frTruncReasons partial++concat [frTruncReasons r | (_,_,r)<-seconds]])}
       ((total,pen,scene):_)->single
         { frStatus=F1TrainExact, frProgram=Nothing, frScene=Just scene, frCost=Just total, frShapeCost=Just pen
         , frSceneFits=[(sc,t) | (t,_,sc)<-take (max 1 (fcAlternatives cfg)) scenes]
@@ -242,7 +248,8 @@ searchF1Layered cfg pairs
         , frChecks=frChecks single+frChecks partial+sum [frChecks r | (_,_,r)<-seconds]
         , frVerifications=frVerifications single+frVerifications partial+sum [frVerifications r | (_,_,r)<-seconds]
         , frWork=frWork single+frWork partial+sum [frWork r | (_,_,r)<-seconds]
-        , frLayerNote="two layers: first-layer class "++show (length classesF)++" of "++show (M.size classMap)++" expanded", frLayerStats=stats }
+        , frClassEvals=classEvalsAll, frClassHits=classHitsAll
+        , frLayerNote="two layers: "++show (length classesF)++" of "++show (M.size classMap)++" first-layer classes continued", frLayerStats=stats }
   where
     single=searchF1Domain Nothing Nothing (cfg {fcLayers=1}) pairs
     envs=map (f1Env Nothing . fst) pairs
@@ -261,6 +268,8 @@ searchF1Layered cfg pairs
       , let pen=(t1-f1Cost p1)+(t2-f1Cost p2)
       , let total=f1SceneCost scene+pen
       , and [either (const False) ((==y) . f1Grid) (runF1SceneEnv env scene) | (env,(_,y))<-zip envs pairs] ]
+    classEvalsAll=frClassEvals single+frClassEvals partial+sum [frClassEvals r | (_,_,r)<-seconds]
+    classHitsAll=frClassHits single+frClassHits partial+sum [frClassHits r | (_,_,r)<-seconds]
     stats=[("first_layer_partials",length firsts),("first_layer_classes",M.size classMap),("first_layer_classes_expanded",length classesF)
           ,("second_layer_searches",length seconds),("second_layer_fits",sum [length (frFits r) | (_,_,r)<-seconds]),("two_layer_scenes",length scenes)]
 
@@ -331,14 +340,17 @@ searchF1Domain universe layer cfg pairs
     uniqueKey o=[either (const S.empty) (soPixels . snd) (evalObjF1 env Nothing o) | env<-envs]
     uniquesAll=observedDedupe uniqueKey
               [OUnique k s | s<-setsNonEmpty, k<-[0,1,2], all (\env->isRight (evalObjF1 env Nothing (OUnique k s))) envs]
-    uniques=if classes then classPrefixBy 12 members uniqueKey uniquesAll else take 12 uniquesAll
+    uniques=if classes then classSlots 12 uniqueKey uniquesAll else take 12 uniquesAll
+    -- n slots handed to observation classes first (see fcClassMembers)
+    classSlots :: Ord k => Int -> (a -> k) -> [a] -> [a]
+    classSlots k key xs=if members<=1 then classRoundRobin k key xs else classPrefixBy k members key xs
     -- Observation keys of the bounded prefixes.  A SetMask / PartMask only sees the union of the
     -- pixels of its set, so sets that differ in the background or connectivity hypothesis but
     -- paint the same cells are one class; an integer atom only sees the counts.
     maskKey st=[S.unions (map soPixels os) | os<-evalPer st]
     countKey st=[(length os,length (nub (map soColour os))) | os<-evalPer st]
-    setsForMask k=if classes then classPrefixBy k members maskKey setsNonEmpty else take k setsNonEmpty
-    setsForInts=if classes then classPrefixBy 3 members countKey setsNonEmpty else take 3 setsNonEmpty
+    setsForMask k=if classes then classSlots k maskKey setsNonEmpty else take k setsNonEmpty
+    setsForInts=if classes then classSlots 3 countKey setsNonEmpty else take 3 setsNonEmpty
     objCost o=case o of OVar->1; OUnique _ s->1+setCost s; ORelated _ anchor->1+objCost anchor
     -- ---- scopes
     mkScope sc=case sc of
@@ -914,7 +926,11 @@ searchF1Domain universe layer cfg pairs
       , frClassPrefix=if not classes then [] else
           [ ("set_mask",length (nub (map maskKey (setsForMask 12))),length (setsForMask 12)),("part_mask",length (nub (map maskKey (setsForMask 4))),length (setsForMask 4))
           , ("integer_sets",length (nub (map countKey setsForInts)),length setsForInts),("unique_objects",length (nub (map uniqueKey uniques)),length uniques)
-          , ("scopes",length (nub (map scopeKey scopes)),length scopes),("sets_available",length (nub (map maskKey setsNonEmpty)),length setsNonEmpty) ] }
+          , ("scopes",length (nub (map scopeKey scopes)),length scopes),("sets_available",length (nub (map maskKey setsNonEmpty)),length setsNonEmpty)
+          -- what the frozen positional prefixes (take 12 / take 4 / take 3) would have covered
+          , ("set_mask_frozen_prefix",length (nub (map maskKey (take 12 setsNonEmpty))),length (take 12 setsNonEmpty))
+          , ("part_mask_frozen_prefix",length (nub (map maskKey (take 4 setsNonEmpty))),length (take 4 setsNonEmpty))
+          , ("integer_sets_frozen_prefix",length (nub (map countKey (take 3 setsNonEmpty))),length (take 3 setsNonEmpty)) ] }
     relationQueries=length [() | fcReferents cfg,sc<-scopes,scExpr sc/=Once,_role<-[minBound..maxBound :: ObjectRole]]
     optimal=totalOrder && isNothing layer && null truncReasons && isJust bestFit && finished final
     searchStatus | isJust layer = "LayerOfResidualSearch"
@@ -1073,7 +1089,7 @@ f1ResultJSON pairs r=jobj
                        Left e->jobj [("pair_index",show j),("error",jstr (errorText e)),("exact",jbool False)]
                        Right ex->jobj [("pair_index",show j),("bindings",show (length (f1Bindings ex))),("painted_cells",show (M.size (f1Painted ex))),("canvas",jarr [show (gridWidth (f1Canvas ex)),show (gridHeight (f1Canvas ex))]),("exact",jbool (f1Grid ex==y))]
                    | (j,(x,y))<-zip [0::Int ..] pairs ])
-  ,("config",jobj [("mode",jstr (show (fcMode c))),("total_cost",jbool (fcTotalCost c)),("relational_referents",jbool (fcReferents c)),("geometry",jbool (fcGeometry c)),("classes",jbool (fcClasses c)),("class_members",show (fcClassMembers c)),("cost_slack",show (fcCostSlack c)),("layers",show (fcLayers c)),("layer_branches",show (fcLayerBranches c)),("layer_partials",show (fcLayerPartials c)),("only",jbool (fcOnly c)),("mono8",jbool (fcMono8 c)),("mul",jbool (fcMul c)),("activation",jbool (fcActivation c)),("refinement",jbool (fcRefinement c)),("on_demand",jbool (fcOnDemand c))
+  ,("config",jobj [("mode",jstr (show (fcMode c))),("total_cost",jbool (fcTotalCost c)),("relational_referents",jbool (fcReferents c)),("geometry",jbool (fcGeometry c)),("classes",jbool (fcClasses c)),("class_members",show (fcClassMembers c)),("cost_slack",show (fcCostSlack c)),("layers",show (fcLayers c)),("layer_branches",show (fcLayerBranches c)),("layer_partials",show (fcLayerPartials c)),("select",jbool (fcSelect c)),("select_leave_one_out",jbool (fcSelectLoo c)),("only",jbool (fcOnly c)),("mono8",jbool (fcMono8 c)),("mul",jbool (fcMul c)),("activation",jbool (fcActivation c)),("refinement",jbool (fcRefinement c)),("on_demand",jbool (fcOnDemand c))
      ,("max_shape_cost",show (fcMaxShapeCost c)),("program_budget",show (fcProgramBudget c)),("check_budget",show (fcCheckBudget c)),("combo_budget",show (fcComboBudget c)),("bank_budget",show (fcBankBudget c)),("work_budget",show (fcWorkBudget c)),("max_scopes",show (fcMaxScopes c)),("alternatives",show (fcAlternatives c))])
   ,("cases",show (frCases r))
   ,("exhaustiveness",jstr (if frSearchStatus r=="Truncated" then "ProvenNotExhausted" else case frStatus r of F1NoFit->"ProvenExhausted(bounded F1 grammar: generated scope/atom prefixes, shape cost <= max_shape_cost, single Paint layer)"; F1Truncated->"ProvenNotExhausted"; _->"Unknown"))

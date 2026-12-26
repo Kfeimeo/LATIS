@@ -107,3 +107,7 @@ build/latis-f1-totalcost.exe arc-train-only-stage --stage stage-d-F1_TotalCostOn
 ```powershell
 build/latis-f1-referents.exe arc-train-only-stage --stage stage-d-F1_RelationalOnly --task TRAIN_ONLY.json --out results/f1_referents/single --timeout-ms 15000
 ```
+
+## 后续扩展
+
+观测等价类、几何变换代数、多层场景和泛化选择是在本模式之上的 opt-in 扩展，见 `docs/LATIS_F1_NEXT.md`。本文描述的 `f1TotalCostCfg` / `f1ReferentCfg` 行为和声明 universe 不因这些扩展而改变。

@@ -133,6 +133,14 @@ test-suite f1-referent-tests
   default-language: GHC2021
   ghc-options: -Wall -O1
 
+test-suite f1-next-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: F1NextMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
 test-suite geometry-tests
   type: exitcode-stdio-1.0
   hs-source-dirs: test

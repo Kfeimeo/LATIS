@@ -55,6 +55,7 @@ import Synthesis.Collection.Construct.Program (ConstructProgram, runConstructPro
 import qualified Synthesis.Collection.Construct.Program as CP
 import Synthesis.Collection.Construct.F1Search (F1Result, F1Config(..), F1Mode(..), F1Status(..), searchF1, f1Metrics, f1StatusText)
 import qualified Synthesis.Collection.Construct.F1Search as F1S
+import qualified Synthesis.Collection.Construct.F1Select as F1Sel
 import Debug.Trace (traceEvent)
 import qualified Synthesis.Collection.Diagnostics as DG
 import qualified Data.Map.Strict as M
@@ -578,7 +579,8 @@ frontSearch mode conf examples
       | otherwise = do
           emit [("scope",DG.jstr "F1Search"),("branch_id",DG.jstr "f1_search"),("parent_id",DG.jstr "task"),("event",DG.jstr "entered"),("trigger",DG.jstr (if fcMode f1c==F1ShapeOnly then "shape_sidecar" else if fcOnly f1c then "f1_only" else "after_f0_families"))]
           startWork<-currentWork
-          let res=searchF1 f1c examples
+          -- fcSelect (off in every frozen configuration): re-rank the retained train-exact candidates
+          let res=fst (F1Sel.selectResult f1c examples (searchF1 f1c examples))
               work=(F1S.frChecks res+F1S.frVerifications res)*length examples
           mapM_ (uncurry inc) (f1Metrics res)
           inc "operator_applications" work

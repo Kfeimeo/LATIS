@@ -9,7 +9,13 @@
 --
 --   description cost          C(H), as reported by the search
 --   applicability             does the candidate execute on the query inputs at all
---                             (inputs only: no query output is ever read)
+--                             (inputs only: no query output is ever read); and, read off the
+--                             syntax, how many conditions on SIZES it needs to execute (a
+--                             canvas divisible into n parts, an odd extent for a centre,
+--                             equal extents of concatenated frames, ...)
+--   coincident literals       a numeric literal that equals the width (or the height) of the
+--                             bound object in EVERY training binding: an input-derived reading
+--                             of the same number exists, the constant may be an accident
 --   parameter dependence      numeric literals vs. input-derived parameters, and whether a
 --                             derived parameter actually VARIES over the training bindings
 --                             (a derived parameter that is constant on the training data is
@@ -34,7 +40,7 @@ module Synthesis.Collection.Construct.F1Select
   , CandidateFeatures(..), candidateFeatures
   , familyOf
   , PredictionGroup(..), SelectWeights(..), defaultSelectWeights, penalisedCost
-  , Selection(..), Ranked(..), selectF1, selectionJSON
+  , Selection(..), Ranked(..), selectF1, selectionJSON, applySelection, selectResult
   , LooReport(..), leaveOneOut, looJSON
   ) where
 
@@ -42,7 +48,7 @@ import Latent.Grid
 import Synthesis.Collection.Geometry.View (ViewId(..))
 import Synthesis.Collection.Construct.Types
 import Synthesis.Collection.Construct.F1Lang
-import Synthesis.Collection.Construct.F1Search (F1Config(..), F1Result(..), F1Status(..), f1ResultScene)
+import Synthesis.Collection.Construct.F1Search (F1Config(..), F1Result(..), F1Status(..), f1ResultScene, searchF1)
 import Synthesis.Collection.Diagnostics (jstr, jobj, jarr, jbool, jmaybe)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -64,10 +70,12 @@ data CandidateFeatures = CandidateFeatures
   { cfCost :: Int
   , cfLayers :: Int
   , cfLiteralInts :: Int          -- numeric literals with |n| >= 2, and Part (n, i) splits
+  , cfCoincidentLiterals :: Int   -- literals (|n| >= 2) equal to the bound object's width or height in every training binding
   , cfLiteralColours :: Int       -- literal paint / base colours
   , cfDerivedVarying :: Int       -- input-derived parameters taking >= 2 values over the training bindings
   , cfDerivedConstant :: Int      -- input-derived parameters constant over the training bindings
   , cfConditions :: [String]      -- applicability conditions read off the syntax
+  , cfSizeConditions :: Int       -- ... those that constrain sizes (the others are selection-uniqueness conditions)
   , cfOperators :: Int            -- shape operators evaluated on the training bindings
   , cfUnsupportedOps :: Int       -- operators that change no value on ANY training binding
   , cfUnevenOps :: Int            -- operators effective in some training cases but not in all
@@ -138,6 +146,10 @@ candidateFeatures trainInputs (Candidate sc cost _)=
       bound l=[(j,env,b) | (j,env)<-zip [0::Int ..] envs, Right bs<-[layerBindings env l], b<-bs]
       ints=[(l,i) | l<-layers, i<-shapeInts (flShape l)]
       litInts=[i | (_,i)<-ints, isLiteralInt i]
+      attribute l a=[v | (_,env,b@(Just _))<-bound l, Right v<-[evalIntF1 env b a]]
+      coincident l i=let n=literalMagnitude i
+                         same a=let vs=attribute l a in not (null vs) && length vs==length (bound l) && all (==n) vs
+                     in n>=2 && flScope l/=Once && (same (IWidth OVar) || same (IHeight OVar))
       derived=[(l,i) | (l,i)<-ints, not (isLiteralInt i)]
       values l i=nub [v | (_,env,b)<-bound l, Right v<-[evalIntF1 env b i]]
       derivedColours=[(l,flColour l) | l<-layers, not (null (objsOfCol (flColour l)))]
@@ -147,14 +159,13 @@ candidateFeatures trainInputs (Candidate sc cost _)=
       parts=concatMap (shapeParts . flShape) layers
       litColours=length [() | l<-layers, CLitF _<-[flColour l]]+(case fsBase sc of BBlank (CLitF _)->1; _->0)
       objs=concat [objsOfShape (flShape l)++objsOfCol (flColour l)++objsOfCoord (fst (flPos l))++objsOfCoord (snd (flPos l))++(case flScope l of With o->[o]; _->[]) | l<-layers]
-      conditions=nub
-        (concatMap selections objs
-         ++["canvas splits into "++show n++" parts along "++axisText ax | Part ax n _<-parts]
+      sizeConditions=nub
+        (["canvas splits into "++show n++" parts along "++axisText ax | Part ax n _<-parts]
          ++["odd extent (unique centre)" | l<-layers, c<-[fst (flPos l),snd (flPos l)], CCentre _<-[c]]
-         ++["output canvas = input canvas" | fsCanvas sc==FAsInput]
          ++["equal cross extents of concatenated frames" | l<-layers, HConcat{}<-subShapes (flShape l)]
          ++["translated cells stay inside the frame" | l<-layers, HTranslate{}<-subShapes (flShape l)]
          ++["Mul frame within 30" | l<-layers, HMul{}<-subShapes (flShape l)])
+      conditions=nub (concatMap selections objs++["output canvas = input canvas" | fsCanvas sc==FAsInput])++sizeConditions
       -- operator support: per operator node, the training cases in which it is effective for some binding
       opNodes=[(l,s) | l<-layers, s<-nub (subShapes (flShape l)), isOp s]
       support (l,s)=let per=[(j,e) | (j,env,b)<-bound l, Just e<-[effective env b s]]
@@ -168,9 +179,10 @@ candidateFeatures trainInputs (Candidate sc cost _)=
   in CandidateFeatures
        { cfCost=cost, cfLayers=length layers
        , cfLiteralInts=length [() | i<-litInts, literalMagnitude i>=2]+length parts
+       , cfCoincidentLiterals=length [() | (l,i)<-ints, isLiteralInt i, coincident l i]
        , cfLiteralColours=litColours
        , cfDerivedVarying=varying, cfDerivedConstant=constantD
-       , cfConditions=conditions
+       , cfConditions=conditions, cfSizeConditions=length sizeConditions
        , cfOperators=length opNodes
        , cfUnsupportedOps=length [() | (n,e)<-supports, n>0, e==0]
        , cfUnevenOps=length [() | (n,e)<-supports, e>0, e<n]
@@ -213,14 +225,16 @@ familyOf (F1Scene cv b ls)=F1Scene cv (base b) (sortOn show (map layer ls))
 -- operator that changes nothing on the training data, `swUneven` per operator that is
 -- effective in some training cases only, `swLiteral` per numeric literal of magnitude >= 2
 -- or Part split, `swConstantDerived` per derived parameter that never varies, and
--- `swVacuousLayer` per layer that paints nothing in some training case.
-data SelectWeights = SelectWeights { swUnsupported :: Int, swUneven :: Int, swLiteral :: Int, swConstantDerived :: Int, swVacuousLayer :: Int } deriving (Eq,Show)
+-- `swVacuousLayer` per layer that paints nothing in some training case, `swCoincident`
+-- per literal that equals an attribute of the bound object in every training binding, and
+-- `swSizeCondition` per condition on sizes that the candidate needs in order to execute.
+data SelectWeights = SelectWeights { swUnsupported :: Int, swUneven :: Int, swLiteral :: Int, swConstantDerived :: Int, swVacuousLayer :: Int, swCoincident :: Int, swSizeCondition :: Int } deriving (Eq,Show)
 defaultSelectWeights :: SelectWeights
-defaultSelectWeights=SelectWeights 2 1 1 0 2
+defaultSelectWeights=SelectWeights 2 1 1 0 2 2 1
 
 penalisedCost :: SelectWeights -> CandidateFeatures -> Int
 penalisedCost w f=cfCost f+swUnsupported w*cfUnsupportedOps f+swUneven w*cfUnevenOps f+swLiteral w*cfLiteralInts f
-  +swConstantDerived w*cfDerivedConstant f+swVacuousLayer w*cfVacuousLayers f
+  +swConstantDerived w*cfDerivedConstant f+swVacuousLayer w*cfVacuousLayers f+swCoincident w*cfCoincidentLiterals f+swSizeCondition w*cfSizeConditions f
 
 -- candidates with the same predictions on every query input (Nothing = the candidate does not execute there)
 data PredictionGroup = PredictionGroup
@@ -266,6 +280,30 @@ selectF1 w train queries loo cands=
        , selUnanimous=length executable<=1 && not (null executable) && length executable==length groups
        , selWeights=w, selQueries=length queries }
 
+-- Make the chosen candidate the selected hypothesis of a search result.  The retained
+-- candidates, their costs and the search certificate (which is about the cost order, not
+-- about this choice) are left as they are; the reason records the re-ranking.
+applySelection :: Selection -> F1Result -> F1Result
+applySelection sel r=case selChosen sel of
+  Nothing->r
+  Just rk | Just (cdScene c)==f1ResultScene r -> r
+          | otherwise -> case fsLayers (cdScene c) of
+              [l]->r {frProgram=Just (programOfLayer (fsCanvas (cdScene c)) (fsBase (cdScene c)) l),frScene=Nothing,frCost=Just (cdCost c),frShapeCost=Just (cdCost c-f1SceneCost (cdScene c)),frReason=why}
+              _->r {frProgram=Nothing,frScene=Just (cdScene c),frCost=Just (cdCost c),frShapeCost=Just (cdCost c-f1SceneCost (cdScene c)),frReason=why}
+    where c=rkCandidate rk
+          why="selected among "++show (length (selRanking sel))++" train-exact candidates by generalisation evidence (penalised cost "++show (rkPenalised rk)++", C(H) "++show (cdCost c)
+              ++maybe "" (\n->", leave-one-out support "++show n) (rkLooSupport rk)++"): "++f1SceneText (cdScene c)
+
+-- The gate's use of the selection: training evidence only (no query input is available to
+-- the synthesiser), the leave-one-out report when the configuration asks for it.
+selectResult :: F1Config -> [(Grid,Grid)] -> F1Result -> (F1Result,Maybe Selection)
+selectResult cfg pairs r
+  | not (fcSelect cfg) || frStatus r/=F1TrainExact = (r,Nothing)
+  | otherwise =
+      let loo=if fcSelectLoo cfg then Just (leaveOneOut searchF1 (cfg {fcSelect=False,fcSelectLoo=False}) pairs) else Nothing
+          sel=selectF1 defaultSelectWeights pairs [] loo (candidatesOf r)
+      in (applySelection sel r,Just sel)
+
 -- ---------------------------------------------------------------- leave-one-out
 
 data LooReport = LooReport
@@ -299,10 +337,10 @@ leaveOneOut search cfg pairs
 
 featuresJSON :: CandidateFeatures -> String
 featuresJSON f=jobj
-  [("cost",show (cfCost f)),("layers",show (cfLayers f)),("literal_ints",show (cfLiteralInts f)),("literal_colours",show (cfLiteralColours f))
+  [("cost",show (cfCost f)),("layers",show (cfLayers f)),("literal_ints",show (cfLiteralInts f)),("coincident_literals",show (cfCoincidentLiterals f)),("literal_colours",show (cfLiteralColours f))
   ,("derived_varying",show (cfDerivedVarying f)),("derived_constant_on_training",show (cfDerivedConstant f))
   ,("operators",show (cfOperators f)),("unsupported_operators",show (cfUnsupportedOps f)),("uneven_operators",show (cfUnevenOps f))
-  ,("vacuous_layers",show (cfVacuousLayers f)),("training_errors",show (cfTrainErrors f)),("applicability_conditions",jarr (map jstr (cfConditions f)))]
+  ,("vacuous_layers",show (cfVacuousLayers f)),("size_conditions",show (cfSizeConditions f)),("training_errors",show (cfTrainErrors f)),("applicability_conditions",jarr (map jstr (cfConditions f)))]
 
 rankedJSON :: Ranked -> String
 rankedJSON r=jobj
@@ -313,7 +351,7 @@ rankedJSON r=jobj
 selectionJSON :: Selection -> String
 selectionJSON s=jobj
   [("policy",jstr "lexicographic: query execution errors, leave-one-out support, family votes of the prediction group, penalised cost, cost, search order; weights are declared priors, not fitted")
-  ,("weights",let w=selWeights s in jobj [("unsupported_operator",show (swUnsupported w)),("uneven_operator",show (swUneven w)),("literal",show (swLiteral w)),("constant_derived",show (swConstantDerived w)),("vacuous_layer",show (swVacuousLayer w))])
+  ,("weights",let w=selWeights s in jobj [("unsupported_operator",show (swUnsupported w)),("uneven_operator",show (swUneven w)),("literal",show (swLiteral w)),("constant_derived",show (swConstantDerived w)),("vacuous_layer",show (swVacuousLayer w)),("coincident_literal",show (swCoincident w)),("size_condition",show (swSizeCondition w))])
   ,("query_inputs",show (selQueries s)),("query_outputs_used",jbool False)
   ,("chosen",jmaybe rankedJSON (selChosen s))
   ,("agreement",jmaybe show (selAgreement s)),("unanimous",jbool (selUnanimous s))
