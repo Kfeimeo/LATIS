@@ -1,4 +1,4 @@
-cabal-version: 3.0
+cabal-version: 3.16
 name: latis
 version: 0.1.0.0
 build-type: Simple
@@ -11,6 +11,27 @@ library
     Language.Types Language.ML Language.DSA Language.Effect Language.Schema Language.Witness
     Synthesis.Residual Synthesis.Dependency Synthesis.Skeleton Synthesis.Hole
     Synthesis.Search Synthesis.Verify Synthesis.MDL Synthesis.Abstraction
+    Synthesis.FeaturePipeline
+    Synthesis.Triggered
+    Synthesis.Collection ARC.CollectionEvaluate
+    Synthesis.Collection.Indexed Synthesis.Collection.Counterfactual Synthesis.Collection.Online
+    Synthesis.Collection.Front ARC.CollectionV6Evaluate
+    ARC.CollectionV61Generate ARC.CollectionV61Evaluate
+    ARC.ArcTrainOnly
+    Synthesis.Collection.Typed Synthesis.Collection.Size ARC.StageAEvaluate
+    Synthesis.Collection.Referent ARC.StageBEvaluate
+    Synthesis.Collection.Shape Synthesis.Collection.Relation ARC.StageCEvaluate
+    Synthesis.Collection.Parameter
+    Synthesis.Collection.Unified Synthesis.Collection.Diagnostics ARC.StageDEvaluate ARC.StageDMechanism
+    Synthesis.Collection.ContentFirst ARC.ContentFirstEvaluate ARC.ContentFirstMechanism
+    Synthesis.Collection.Geometry.Cover Synthesis.Collection.Geometry.View Synthesis.Collection.Geometry.Features ARC.GeometryMechanism
+    Synthesis.Collection.Region.ShapeMDL Synthesis.Collection.Region.MDLCache Synthesis.Collection.Region.Scene Synthesis.Collection.Region.Partition Synthesis.Collection.Region.Program Synthesis.Collection.Region.Search ARC.RegionMechanism
+    Synthesis.Collection.Output.Template Synthesis.Collection.Output.Scene Synthesis.Collection.Output.Induce Synthesis.Collection.Output.StructuralHoles Synthesis.Collection.Output.InputCtx Synthesis.Collection.Output.Binding Synthesis.Collection.Output.MapConstruct ARC.OutputMechanism ARC.BindingMechanism
+    Synthesis.Collection.Construct.Mask Synthesis.Collection.Construct.Types Synthesis.Collection.Construct.Scene Synthesis.Collection.Construct.Predicate Synthesis.Collection.Construct.Program Synthesis.Collection.Construct.Search Synthesis.Collection.Construct.Evidence ARC.ConstructMechanism
+    Synthesis.Collection.Construct.ShapeAlg Synthesis.Collection.Construct.F1Lang Synthesis.Collection.Construct.F1Constraint Synthesis.Collection.Construct.F1Search ARC.F1Mechanism
+    ARC.TraceIO
+    Synthesis.Triggered.Parallel
+    ARC.TriggeredEvaluate ARC.TriggeredStress
     ARC.Dataset ARC.Evaluate ARC.JointEvaluate
     Synthesis.Expression.FreeVars Synthesis.Expression.Domain
     Synthesis.Constraint.State Synthesis.Constraint.Metrics Synthesis.Constraint.Propagate
@@ -35,7 +56,7 @@ library
     Synthesis.InducedR2.EffectDomain
     Synthesis.InducedR2.Witness Synthesis.InducedR2.Coverage Synthesis.InducedR2.VersionSpace
     Synthesis.InducedR2.Learn Synthesis.InducedR2.Counterfactual ARC.InducedR2Evaluate
-  build-depends: base >=4.18 && <5, containers, time, directory, filepath, deepseq
+  build-depends: base >=4.18 && <5, containers, time, directory, filepath, deepseq, stm
   default-language: GHC2021
   ghc-options: -Wall -O2
 
@@ -44,13 +65,111 @@ executable latis
   main-is: Main.hs
   build-depends: base, latis, containers, time, directory, filepath
   default-language: GHC2021
-  ghc-options: -Wall -O2 -rtsopts
+  -- -threaded is required for --workers N to run on several OS threads;
+  -- the capability count is still chosen at run time with +RTS -N<k>.
+  ghc-options: -Wall -O2 -threaded -rtsopts
 
 test-suite latis-tests
   type: exitcode-stdio-1.0
   hs-source-dirs: test
   main-is: Main.hs
   build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite region-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: RegionMain.hs
+  build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite output-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: OutputMain.hs
+  build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite binding-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: BindingMain.hs
+  build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite construct-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: ConstructMain.hs
+  build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite f1-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: F1Main.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite f1-cost-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: F1CostMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite f1-referent-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: F1ReferentMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite geometry-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: GeometryMain.hs
+  build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite content-first-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: ContentFirstMain.hs
+  build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite stage-d-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: StageDMain.hs
+  build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite stage-d-full-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: StageDFullMain.hs
+  build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite stage-d-control-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: StageDControlMain.hs
+  build-depends: base, latis, containers
   default-language: GHC2021
   ghc-options: -Wall -O1
 
@@ -91,5 +210,85 @@ test-suite induced-r2-tests
   hs-source-dirs: test
   main-is: InducedR2Main.hs
   build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite feature-pipeline-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: FeaturePipelineMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite triggered-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: TriggeredMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite triggered-parallel-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: TriggeredParallelMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1 -threaded -rtsopts
+
+test-suite collection-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: CollectionMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite collection-v6-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: CollectionV6Main.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite stage-c-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: StageCMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite stage-b-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: StageBMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite stage-a-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: StageAMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite stage-d-plus-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: StageDPlusMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1 -rtsopts -eventlog
+
+test-suite collection-v61-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: CollectionV61Main.hs
+  build-depends: base, latis, containers
   default-language: GHC2021
   ghc-options: -Wall -O1
