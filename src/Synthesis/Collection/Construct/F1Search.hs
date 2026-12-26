@@ -26,6 +26,18 @@
 --   queue       one global priority queue of (skeleton, shape tier) with
 --               priority = skeleton tree cost + tier (or exact admissible
 --               completion lower bound under fcTotalCost).
+--   geometry    (fcGeometry) Transform(D4) / Translate / Concat / Intersect: bottom-up
+--               combinations in the sub-bank and top-down inverse propagation, in
+--               normal form only (exact identities, F1Lang.shapeNormalTop).
+--   classes     (fcClasses, total-cost mode) expressions with equal (kind, value
+--               vector) form one observation class.  Every structure keeps its own
+--               entry, cost and derivation; a combination of two classes is
+--               EVALUATED once and a goal is CHECKED once per class.  Bounded
+--               prefixes (SetMask, PartMask, integer sets, unique objects, scopes)
+--               hand their slots to distinct classes first.
+--   layers      (fcLayers = 2) residual-driven two-layer scenes: a first layer that
+--               explains all cells of its own colours, then a second layer for the
+--               remaining cells, jointly verified by the scene interpreter.
 --   check       per binding: painted cells inside the canvas and equal to
 --               O_j's colour there; coverage of every cell the base cannot
 --               explain.  A candidate that passes is executed on every
@@ -38,6 +50,7 @@
 module Synthesis.Collection.Construct.F1Search
   ( F1Mode(..), F1Config(..), f1Off, f1ConstructCfg, f1FullCfg, f1TotalCostCfg, f1ReferentCfg, F1Status(..), f1StatusText, f1StatusCode
   , F1Result(..), ShapeStats(..), searchF1, searchF1WithUniverse, f1MetricNames, f1Metrics, f1ResultJSON, f1ProgramCostWithShape
+  , f1GeometryCfg, f1ClassCfg, f1LayeredCfg, f1NextCfg, LayerCtx(..), searchF1Layer, classPrefixBy, classRoundRobin, f1ResultScene
   ) where
 
 import Latent.Grid
@@ -47,12 +60,13 @@ import Synthesis.Collection.Construct.Predicate
 import Synthesis.Collection.Construct.ShapeAlg
 import Synthesis.Collection.Construct.F1Lang
 import Synthesis.Collection.Construct.F1Constraint
+import Synthesis.Collection.Construct.D4 (nonIdentityD4, d4ApplyPacked)
 import Synthesis.Collection.Diagnostics (timedForce, jstr, jobj, jarr, jbool, jmaybe)
 import qualified Data.Map.Strict as M
 import qualified Data.Map as ML
 import qualified Data.Set as S
 import qualified Data.IntSet as IS
-import Data.List (sortOn, nub, foldl', sort)
+import Data.List (sortOn, nub, foldl', sort, zip4)
 import Data.Maybe (isJust, isNothing, mapMaybe, fromMaybe)
 import Data.Either (isRight, rights, lefts)
 
@@ -75,15 +89,28 @@ data F1Config = F1Config
   , fcAlternatives :: Int       -- train-exact programs recorded at the first fit's priority
   , fcTotalCost :: Bool         -- preserve derivations; exact-cost ready queue and admissible generator bounds
   , fcReferents :: Bool         -- input-grounded unique relational object queries
+  , fcGeometry :: Bool          -- Transform(D4) / Translate / Concat / Intersect shape operators (normal forms only)
+  , fcClasses :: Bool           -- observation classes: class-first prefixes, one evaluation / goal check per class (total-cost mode)
+  , fcClassMembers :: Int       -- structural interpretations kept per observation class in a class-first prefix
+  , fcCostSlack :: Int          -- total-cost mode: keep searching until the frontier bound exceeds best + slack (a candidate window for selection)
+  , fcLayers :: Int             -- 1 = one Paint layer; 2 = also residual-driven two-layer scenes when one layer has no fit
+  , fcLayerBranches :: Int      -- distinct first-layer explanations (classes of painted cells) continued into a second layer
+  , fcLayerPartials :: Int      -- first-layer partial fits collected
   } deriving (Eq,Show)
 f1Off, f1ConstructCfg, f1FullCfg :: F1Config
-f1Off=F1Config F1Off False False True False False False 11 800 250000 60000 12000 20000000 24 16 False False
+f1Off=F1Config F1Off False False True False False False 11 800 250000 60000 12000 20000000 24 16 False False False False 4 0 1 6 48
 f1ConstructCfg=f1Off {fcMode=F1Search}
 f1FullCfg=f1ConstructCfg {fcMono8=True,fcActivation=True,fcRefinement=True,fcOnDemand=True}
 f1TotalCostCfg :: F1Config
 f1TotalCostCfg=f1FullCfg {fcTotalCost=True,fcOnly=True}
 f1ReferentCfg :: F1Config
 f1ReferentCfg=f1TotalCostCfg {fcReferents=True}
+-- Opt-in extensions of the total-cost search (the configurations above are unchanged).
+f1GeometryCfg, f1ClassCfg, f1LayeredCfg, f1NextCfg :: F1Config
+f1GeometryCfg=f1ReferentCfg {fcGeometry=True}
+f1ClassCfg=f1ReferentCfg {fcClasses=True}
+f1LayeredCfg=f1ReferentCfg {fcLayers=2}
+f1NextCfg=f1ReferentCfg {fcGeometry=True,fcClasses=True,fcLayers=2,fcCostSlack=2}
 
 data F1Status = F1TrainExact | F1NoFit | F1Truncated | F1NoLegalView | F1NotAttempted | F1ShapeSidecar deriving (Eq,Show)
 f1StatusText :: F1Status -> String
@@ -110,10 +137,22 @@ data F1Result = F1Result
   , frConfig :: F1Config, frCases :: Int, frWork :: Int
   , frSearchStatus :: String, frFrontierBound :: Maybe Int, frOptimal :: Bool
   , frObservationalAliases :: Int, frFitsOmitted :: Int
-  , frRelationQueries :: Int, frRelationRejected :: Int } deriving (Eq,Show)
+  , frRelationQueries :: Int, frRelationRejected :: Int
+  , frScene :: Maybe F1Scene                        -- the selected multi-layer scene (frProgram is Nothing then)
+  , frSceneFits :: [(F1Scene,Int)]                  -- train-exact multi-layer scenes with their total cost
+  , frLayerNote :: String, frLayerStats :: [(String,Int)]
+  , frClassEvals :: Int, frClassHits :: Int         -- class-level evaluations / reuses (fcClasses)
+  , frClassPrefix :: [(String,Int,Int)]             -- (prefix name, observation classes, structures) of the class-first prefixes
+  } deriving (Eq,Show)
 
 emptyResult :: F1Config -> Int -> F1Status -> String -> F1Result
-emptyResult cfg n st why=F1Result st why Nothing Nothing Nothing [] M.empty 0 0 Nothing Nothing Nothing M.empty 0 0 0 0 0 0 0 0 0 0 [] emptyStats [] [] [] cfg n 0 "NotSearched" Nothing False 0 0 0 0
+emptyResult cfg n st why=F1Result st why Nothing Nothing Nothing [] M.empty 0 0 Nothing Nothing Nothing M.empty 0 0 0 0 0 0 0 0 0 0 [] emptyStats [] [] [] cfg n 0 "NotSearched" Nothing False 0 0 0 0 Nothing [] "" [] 0 0 []
+
+-- The selected hypothesis as a scene (one layer for an F1Program).
+f1ResultScene :: F1Result -> Maybe F1Scene
+f1ResultScene r=case frScene r of
+  Just sc->Just sc
+  Nothing->fmap sceneOfProgram (frProgram r)
 
 -- ---------------------------------------------------------------- shape statistics (C_Shape side)
 
@@ -131,7 +170,21 @@ shapeStatsFor res0=
 -- ---------------------------------------------------------------- internal records
 
 -- bank values: frame and packed cells (key y*64+x; frames never exceed 30); the interpreter keeps Set Coord
-data Entry = Entry { enExpr :: ShapeE, enCost :: !Int, enCShape :: !Int, enVal :: Val, enKind :: ShapeKind, enSig :: Sig }
+data Entry = Entry { enExpr :: ShapeE, enCost :: !Int, enCShape :: !Int, enVal :: Val, enKind :: ShapeKind, enSig :: Sig
+                   , enClass :: !Int }   -- observation class id inside its bank (-1: not classified)
+
+-- A goal without its tier: the key of the per-class satisfaction memo.
+type TcKey=([[ShapeConstraint]],[[UnassignedDemand]],Maybe ShapeKind,Maybe Sig,Bool,Bool,Bool)
+tcKeyOf :: TaskConstraint -> TcKey
+tcKeyOf tc=(tcPerCase tc,tcUnassigned tc,tcRequiredKind tc,tcRequiredSig tc,tcAllowCanvasPart tc,tcHasBefore tc,tcNoTransform tc)
+
+-- A layer of a multi-layer scene searched by the single-layer machinery.
+--   LayerPartial   the layer must paint only cells that agree with the output and cover
+--                  every required cell of ITS OWN colours (the other layer explains the rest)
+--   LayerResidual  canvas and base are fixed by the first layer; the cells it painted
+--                  are explained; the layer must cover the remaining required cells and
+--                  the two-layer scene must render every training output
+data LayerCtx = LayerPartial | LayerResidual { lrFirst :: F1Program, lrPainted :: [M.Map Coord Int] } deriving (Eq,Show)
 
 data Scope = Scope { scExpr :: ScopeE, scCost :: Int, scBinds :: [[Maybe Binding]], scView :: Maybe F1View }
 data Skel = Skel { skScope :: Int, skCanvas :: CanvasF, skBase :: BaseE, skColour :: ColE, skPos :: (CoordE,CoordE), skCost :: Int, skColours :: [[Int]], skRequired :: [S.Set Coord], skConstraint :: TaskConstraint }
@@ -141,7 +194,12 @@ data Bank = Bank { bkAtomsPending :: M.Map Int [Entry], bkAtomsByTier :: M.Map I
                  , bkSeen :: S.Set (ShapeKind,Val,Maybe ShapeE), bkAtomDone :: Int, bkComboDone :: Int, bkCombos :: Int, bkEntries :: Int, bkTrunc :: Bool, bkRej :: M.Map String Int, bkOE :: Int, bkCShape :: M.Map ShapeE Int
                  , bkWork :: Int, bkLimit :: Int, bkWorkCut :: Bool
                  , bkValues :: M.Map (ShapeKind,Val) Val, bkAliases :: Int
-                 , bkMemo :: M.Map (Int,[[ShapeConstraint]],[[UnassignedDemand]],Maybe ShapeKind,Maybe Sig,Bool,Bool) [Entry] }
+                 , bkMemo :: M.Map (Int,TcKey) [Entry]
+                 , bkScope :: Int
+                 , bkClassIds :: M.Map (ShapeKind,Val) Int                 -- observation classes of this bank
+                 , bkComboMemo :: M.Map (String,Int,Int) (Either String Val) -- one evaluation per (operator, class, class)
+                 , bkGoalIds :: M.Map TcKey Int, bkSat :: M.Map (Int,Int) Bool -- one goal check per (goal, class)
+                 , bkClassEvals :: Int, bkClassHits :: Int }
 
 data St = St { stQueue :: S.Set (Int,Int,Int,Int), stBanks :: M.Map (Int,CanvasF) Bank, stChecks :: Int, stVerifs :: Int
              , stFits :: [(Int,Int,F1Program,Int)], stLayers :: M.Map Int Int, stRej :: M.Map String Int, stVisit :: [(Int,Int,String)], stSamples :: [(String,String)]
@@ -155,16 +213,65 @@ f1ProgramCostWithShape p cshape=f1Cost p+cshape
 -- ---------------------------------------------------------------- the search
 
 searchF1 :: F1Config -> [(Grid,Grid)] -> F1Result
-searchF1=searchF1Domain Nothing
+searchF1 cfg pairs
+  | fcLayers cfg>=2 && fcMode cfg==F1Search = searchF1Layered cfg pairs
+  | otherwise = searchF1Domain Nothing Nothing cfg pairs
+
+-- One layer of a multi-layer scene (exposed for tests and diagnostics).
+searchF1Layer :: LayerCtx -> F1Config -> [(Grid,Grid)] -> F1Result
+searchF1Layer ctx=searchF1Domain Nothing (Just ctx)
+
+-- Residual-driven two-layer search.  The single-layer search runs first and wins when it
+-- fits.  Otherwise: (1) collect first layers that agree with the output wherever they paint
+-- and explain every required cell of their own colours; (2) group them by the cells they
+-- paint (equal explanations of the first part: the cheapest structure represents a class);
+-- (3) for the cheapest classes, search a second layer for the remaining cells under the
+-- same canvas and base; (4) verify the two-layer scene with the scene interpreter on every
+-- training input.  The budgets are shares of the configured ones; the result is not a
+-- cost-optimality certificate (search_status = LayeredResidualHeuristic).
+searchF1Layered :: F1Config -> [(Grid,Grid)] -> F1Result
+searchF1Layered cfg pairs
+  | frStatus single/=F1NoFit && frStatus single/=F1Truncated = single {frLayerNote="single layer: "++f1StatusText (frStatus single)}
+  | otherwise = case scenes of
+      []->single {frLayerNote="no two-layer scene: "++show (length firsts)++" first-layer partial fits in "++show (length classesF)++" expanded classes",frLayerStats=stats}
+      ((total,pen,scene):_)->single
+        { frStatus=F1TrainExact, frProgram=Nothing, frScene=Just scene, frCost=Just total, frShapeCost=Just pen
+        , frSceneFits=[(sc,t) | (t,_,sc)<-take (max 1 (fcAlternatives cfg)) scenes]
+        , frReason="two-layer F1 scene (C(H) = "++show total++") renders every training output: "++f1SceneText scene
+        , frSearchStatus="LayeredResidualHeuristic", frOptimal=False, frFrontierBound=Nothing
+        , frChecks=frChecks single+frChecks partial+sum [frChecks r | (_,_,r)<-seconds]
+        , frVerifications=frVerifications single+frVerifications partial+sum [frVerifications r | (_,_,r)<-seconds]
+        , frWork=frWork single+frWork partial+sum [frWork r | (_,_,r)<-seconds]
+        , frLayerNote="two layers: first-layer class "++show (length classesF)++" of "++show (M.size classMap)++" expanded", frLayerStats=stats }
+  where
+    single=searchF1Domain Nothing Nothing (cfg {fcLayers=1}) pairs
+    envs=map (f1Env Nothing . fst) pairs
+    share=max 1 (fcWorkBudget cfg `div` 2)
+    partial=searchF1Domain Nothing (Just LayerPartial) (cfg {fcLayers=1,fcWorkBudget=share,fcCostSlack=0}) pairs
+    paintedOf prog=mapM (\env->either (const Nothing) (Just . f1Painted) (runF1Env env prog)) envs
+    firsts=[(painted,(t,prog)) | (_,prog,t)<-frFits partial, Just painted<-[paintedOf prog]]
+    classMap=M.fromListWith (\a b->if a<=b then a else b) firsts
+    classesF=take (max 1 (fcLayerBranches cfg)) (sortOn snd (M.toList classMap))
+    residCfg=cfg {fcLayers=1,fcWorkBudget=max 1 (share `div` max 1 (length classesF)),fcCostSlack=0}
+    seconds=[(p1,t1,searchF1Domain Nothing (Just (LayerResidual p1 painted)) residCfg pairs) | (painted,(t1,p1))<-classesF]
+    scenes=sortOn (\(t,_,sc)->(t,sc))
+      [ (total,pen,scene)
+      | (p1,t1,r2)<-seconds, (_,p2,t2)<-frFits r2
+      , let scene=F1Scene (fpCanvas p1) (fpBase p1) [layerOfProgram p1,layerOfProgram p2]
+      , let pen=(t1-f1Cost p1)+(t2-f1Cost p2)
+      , let total=f1SceneCost scene+pen
+      , and [either (const False) ((==y) . f1Grid) (runF1SceneEnv env scene) | (env,(_,y))<-zip envs pairs] ]
+    stats=[("first_layer_partials",length firsts),("first_layer_classes",M.size classMap),("first_layer_classes_expanded",length classesF)
+          ,("second_layer_searches",length seconds),("second_layer_fits",sum [length (frFits r) | (_,_,r)<-seconds]),("two_layer_scenes",length scenes)]
 
 -- An explicit finite scope/atom universe, for reproducible diagnostics and
 -- comparison with an independent exhaustive oracle. Normal type/evaluation
 -- checks still apply; no reference program or output AST is supplied.
 searchF1WithUniverse :: F1Config -> [ScopeE] -> [ShapeE] -> [(Grid,Grid)] -> F1Result
-searchF1WithUniverse cfg ss aa=searchF1Domain (Just (ss,aa)) cfg
+searchF1WithUniverse cfg ss aa=searchF1Domain (Just (ss,aa)) Nothing cfg
 
-searchF1Domain :: Maybe ([ScopeE],[ShapeE]) -> F1Config -> [(Grid,Grid)] -> F1Result
-searchF1Domain universe cfg pairs
+searchF1Domain :: Maybe ([ScopeE],[ShapeE]) -> Maybe LayerCtx -> F1Config -> [(Grid,Grid)] -> F1Result
+searchF1Domain universe layer cfg pairs
   | fcMode cfg==F1Off || null pairs = emptyResult cfg n F1NotAttempted "F1 disabled"
   | null views = emptyResult cfg n F1NoLegalView "no F1 view is applicable on every training input"
   | fcMode cfg==F1ShapeOnly = (emptyResult cfg n F1ShapeSidecar "Shape algebra sidecar: minimal ASTs of every input object; no program search") {frShape=shapeStats,frViews=views}
@@ -172,6 +279,11 @@ searchF1Domain universe cfg pairs
   where
     n=length pairs
     totalOrder=fcTotalCost cfg
+    geo=fcGeometry cfg
+    -- observation classes exist only where every structure is kept (total-cost mode)
+    classes=totalOrder && fcClasses cfg
+    members=max 1 (fcClassMembers cfg)
+    partialLayer=layer==Just LayerPartial
     observedDedupe key xs=if totalOrder then xs else dedupeBy key xs
     inputs=map fst pairs; outputs=map snd pairs
     envs=map (f1Env Nothing) inputs
@@ -216,8 +328,17 @@ searchF1Domain universe cfg pairs
     setsNonEmpty=[s | s<-setsAll, all (not . null) (evalPer s)]
     setView s=case s of SObjects v->v; SFilter _ st->setView st
     -- ---- unique objects (every case)
-    uniques=take 12 (observedDedupe (\o->[either (const S.empty) (soPixels . snd) (evalObjF1 env Nothing o) | env<-envs])
-              [OUnique k s | s<-setsNonEmpty, k<-[0,1,2], all (\env->isRight (evalObjF1 env Nothing (OUnique k s))) envs])
+    uniqueKey o=[either (const S.empty) (soPixels . snd) (evalObjF1 env Nothing o) | env<-envs]
+    uniquesAll=observedDedupe uniqueKey
+              [OUnique k s | s<-setsNonEmpty, k<-[0,1,2], all (\env->isRight (evalObjF1 env Nothing (OUnique k s))) envs]
+    uniques=if classes then classPrefixBy 12 members uniqueKey uniquesAll else take 12 uniquesAll
+    -- Observation keys of the bounded prefixes.  A SetMask / PartMask only sees the union of the
+    -- pixels of its set, so sets that differ in the background or connectivity hypothesis but
+    -- paint the same cells are one class; an integer atom only sees the counts.
+    maskKey st=[S.unions (map soPixels os) | os<-evalPer st]
+    countKey st=[(length os,length (nub (map soColour os))) | os<-evalPer st]
+    setsForMask k=if classes then classPrefixBy k members maskKey setsNonEmpty else take k setsNonEmpty
+    setsForInts=if classes then classPrefixBy 3 members countKey setsNonEmpty else take 3 setsNonEmpty
     objCost o=case o of OVar->1; OUnique _ s->1+setCost s; ORelated _ anchor->1+objCost anchor
     -- ---- scopes
     mkScope sc=case sc of
@@ -228,7 +349,11 @@ searchF1Domain universe cfg pairs
     scopesAvail=sortOn scCost (map mkScope (case universe of
       Just (ss,_)->nub ss
       Nothing->[Once]++[With u | u<-uniques]++[MapEach s | s<-setsNonEmpty, all ((<=30) . length) (evalPer s)]))
-    scopes=take (fcMaxScopes cfg) scopesAvail
+    -- class-first: the cheapest scope of every class of bindings before a second structure of any class
+    scopeKey sc=(case scExpr sc of Once->0::Int; _->1,[[fmap (\b->(soPixels (bObj b),fvConn (bView b))) mb | mb<-bsj] | bsj<-scBinds sc])
+    scopes=case universe of
+      Nothing | classes->sortOn scCost (classRoundRobin (fcMaxScopes cfg) scopeKey scopesAvail)
+      _->take (fcMaxScopes cfg) scopesAvail
     scopeArr=M.fromList (zip [0..] scopes)
     -- Cardinality and applicability are checked on INPUTS only. The same
     -- cached query is later used by shapes, colours, coordinates and nodes.
@@ -272,7 +397,12 @@ searchF1Domain universe cfg pairs
     -- ---- skeletons with sound prefix checks
     skelResults=concat [ mkSkel si sc cv bse col pos
                        | (si,sc)<-zip [0..] scopes, cv<-[FAsInput | dimsEqual]++[FLayerFrame]
-                       , bse<-(if cv==FAsInput then [BKeepInput] else [])++bgCands, col<-colourCands sc, let (offered,_,_)=posFor sc cv, pos<-offered ]
+                       , bse<-(if cv==FAsInput then [BKeepInput] else [])++bgCands, layerSceneOk cv bse
+                       , col<-colourCands sc, let (offered,_,_)=posFor sc cv, pos<-offered ]
+    -- a second layer lives on the canvas and base of the first one
+    layerSceneOk cv bse=case layer of
+      Just (LayerResidual first _)->cv==fpCanvas first && bse==fpBase first
+      _->True
     gatedTotal=sum [g | sc<-scopes, cv<-[FAsInput | dimsEqual]++[FLayerFrame], let (_,g,_)=posFor sc cv]
     mergedTotal=sum [m | sc<-scopes, cv<-[FAsInput | dimsEqual]++[FLayerFrame], let (_,_,m)=posFor sc cv]
     mkSkel si sc cv bse col pos=
@@ -294,13 +424,19 @@ searchF1Domain universe cfg pairs
                     (Left e,_)->bad "type:BaseUndefined" (errorText e)
                     (_,e:_)->bad "type:CoordUndefined" (errorText e)
                     (Right bv,[])->
-                      let required=case bv of
+                      let requiredAll=case bv of
                             Nothing->[S.fromList [p | (p,c)<-M.toList om, cell i p/=Just c] | (om,(i,_))<-zip outMaps pairs]
                             Just vs->[S.fromList [p | (p,c)<-M.toList om, c/=v] | (om,v)<-zip outMaps vs]
+                          -- one layer of a scene answers for a part of the required cells only
+                          required=case layer of
+                            Nothing->requiredAll
+                            Just LayerPartial->[S.filter (\p->maybe False (`S.member` pc) (M.lookup p om)) r | (r,om,pc)<-zip3 requiredAll outMaps paintCols]
+                            Just (LayerResidual _ painted)->[S.difference r (M.keysSet pm) | (r,pm)<-zip requiredAll painted]
                           residual=case bv of
                             Nothing->or [any (\p->maybe True (`S.notMember` pc) (M.lookup p om)) (S.toList r) | (r,om,pc)<-zip3 required outMaps paintCols]
                             Just _->or [any (\p->maybe True (`S.notMember` pc) (M.lookup p om)) (S.toList r) | (r,om,pc)<-zip3 required outMaps paintCols]
-                      in if residual then bad "output:BaseResidual" "cells the base cannot explain carry colours no binding paints"
+                      in if isJust layer && all S.null required then bad "layer:NoProgress" "the layer has no required cell of its own to explain"
+                         else if residual then bad "output:BaseResidual" "cells the base cannot explain carry colours no binding paints"
                          else case buildTaskConstraint cv pos envs (scBinds sc) cvals outMaps outByCol outDims required of
                            Left why->bad "output:UnreachableRequired" why
                            Right tc->[Right (Skel si cv bse col pos cost cvals required tc)]
@@ -312,7 +448,7 @@ searchF1Domain universe cfg pairs
     nodeKinds=[NSub,NMinuend]++(if act then [NOverlap]++(if fcMul cfg then [NLeft,NRight] else []) else [])
     interp=Interp (fcMul cfg) (fcOnDemand cfg && act)
     ints sc=observedDedupe (\i->[[either (const (-1)) id (evalIntF1 env b i) | b<-bsj] | (env,bsj)<-zip envs (scBinds sc)])
-              ([ILit 1,ILit 2,ILit 3]++concat [[INumColours s,ICount s] | s<-take 3 setsNonEmpty]++(case scExpr sc of Once->[]; _->[IWidth OVar,IHeight OVar]))
+              ([ILit 1,ILit 2,ILit 3]++concat [[INumColours s,ICount s] | s<-setsForInts]++(case scExpr sc of Once->[]; _->[IWidth OVar,IHeight OVar]))
     parts=[p | ax<-[AX,AY], k<-[2,3], i<-[0..k-1], let p=Part ax k i, all (\g->isRight (partRect g p)) inputs]
     atomsFor sc=
       let bound=case scExpr sc of Once->False; _->True
@@ -322,7 +458,7 @@ searchF1Domain universe cfg pairs
                      ++(if isMono8 then [HDiag i d | i<-[IWidth OVar,ILit 2,ILit 3], d<-[DownRight,DownLeft]] else [])
           is=ints sc
           rects=[HRect a b | a<-is, b<-is, a==b || a==ILit 1 || b==ILit 1]
-          globalAtoms=[HSet s | s<-take 12 setsNonEmpty]++[HPart s p | s<-take 4 setsNonEmpty, p<-parts]++rects
+          globalAtoms=[HSet s | s<-setsForMask 12]++[HPart s p | s<-setsForMask 4, p<-parts]++rects
           relationalAtoms=concat [[HObj r,HInCanvas r]++[HNode k r (ExplicitInterp (fcMul cfg) False BBoxDifference) | k<-[NSub,NMinuend]] | r<-relatedFor sc]
       in case universe of Just (_,aa)->nub aa; Nothing->boundAtoms++globalAtoms++relationalAtoms
     nodeAt env mb k o ip=case evalObjF1 env mb o of
@@ -343,7 +479,49 @@ searchF1Domain universe cfg pairs
       _->(0,0,0)
     interpretationCost cshapeMap e=sum (M.elems (M.fromListWith max [(key a,M.findWithDefault 0 a cshapeMap) | a<-nodeSubterms e]))
       where key a=case a of HNode _ o ip@ExplicitInterp{}->Right (o,ip); _->Left a
-    mkEntry sc cshapeMap e val=let cs=interpretationCost cshapeMap e in Entry e (shapeSharedCost e+cs) cs val (shapeKind e) (sigOf val)
+    mkEntry sc cshapeMap e val=let cs=interpretationCost cshapeMap e in Entry e (shapeSharedCost e+cs) cs val (shapeKind e) (sigOf val) (-1)
+    -- ---- geometry helpers (fcGeometry)
+    -- integer values of one scope: per case, per binding
+    intVals si i=[[either (Left . errorText) Right (evalIntF1 env b i) | b<-bsj] | (env,bsj)<-zip envs (scBinds (scopeArr M.! si))]
+    vecVals si i j=zipWith (zipWith (\a b->(,) <$> a <*> b)) (intVals si i) (intVals si j)
+    -- the declared translation vectors of a scope: unit steps, and the extents of the bound object
+    vecCands si=let bound=case scExpr (scopeArr M.! si) of Once->False; _->True
+                in [(ILit 1,ILit 0),(ILit (-1),ILit 0),(ILit 0,ILit 1),(ILit 0,ILit (-1))]
+                   ++(if bound then [(IWidth OVar,ILit 0),(INeg (IWidth OVar),ILit 0),(ILit 0,IHeight OVar),(ILit 0,INeg (IHeight OVar))] else [])
+    -- ---- observation classes (fcClasses)
+    assignClasses cids ens
+      | not classes = (cids,ens)
+      | otherwise = let (m,rev)=foldl' (\(mp,acc) en->let key=(enKind en,enVal en) in case M.lookup key mp of
+                                           Just c->(mp,en {enClass=c}:acc)
+                                           Nothing->let c=M.size mp in (M.insert key c mp,en {enClass=c}:acc)) (cids,[]) ens
+                    in (m,reverse rev)
+    classify b en
+      | not classes = (b,en)
+      | otherwise = let (m,ens)=assignClasses (bkClassIds b) [en] in (b {bkClassIds=m},head ens)
+    goalIdOf tc b
+      | not classes = (b,-1)
+      | otherwise = let key=tcKeyOf tc in case M.lookup key (bkGoalIds b) of
+          Just gid->(b,gid)
+          Nothing->let gid=M.size (bkGoalIds b) in (b {bkGoalIds=M.insert key gid (bkGoalIds b)},gid)
+    -- a goal is checked once per observation class
+    satClass gid tc b en
+      | gid<0 || enClass en<0 = (b,taskSatisfies tc (enKind en) (enVal en))
+      | otherwise = case M.lookup (gid,enClass en) (bkSat b) of
+          Just r->(b {bkClassHits=bkClassHits b+1},r)
+          Nothing->let r=taskSatisfies tc (enKind en) (enVal en) in (b {bkSat=M.insert (gid,enClass en) r (bkSat b),bkClassEvals=bkClassEvals b+1},r)
+    filterSat gid tc b ens
+      | gid<0 = (b,[en | en<-ens, taskSatisfies tc (enKind en) (enVal en)])
+      | otherwise = let (b1,rev)=foldl' (\(bb,acc) en->let (bb',ok)=satClass gid tc bb en in (bb',if ok then en:acc else acc)) (b,[]) ens in (b1,reverse rev)
+    -- a combination of two classes is evaluated once; every structure still gets its own entry and cost
+    evalCombo b expr l r
+      | classes && enClass l>=0 && enClass r>=0 =
+          let key=(opTag expr,enClass l,enClass r)
+          in case M.lookup key (bkComboMemo b) of
+               Just v->(b {bkClassHits=bkClassHits b+1},v)
+               Nothing->let v=comboVal (bkScope b) expr (enVal l) (enVal r)
+                        in ((charge b) {bkComboMemo=M.insert key v (bkComboMemo b),bkClassEvals=bkClassEvals b+1},v)
+      | otherwise = (charge b,comboVal (bkScope b) expr (enVal l) (enVal r))
+      where charge x=x {bkWork=bkWork x+sum [either (const 1) (\(w,h,_)->1+w*h `div` 64) v | v<-concat (enVal l)]}
     -- ---- banks (bounded bottom-up sub-expression pool + top-down bidirectional constraint search)
     -- Bottom-up sub-bank is capped at buCap so high tiers are never blindly enumerated;
     -- tiers above buCap (and every root skeleton goal) are synthesized top-down via constraint propagation.
@@ -358,6 +536,7 @@ searchF1Domain universe cfg pairs
           (okE,rejE)=partitionWith (frameOk cv) entries
           b0=Bank (M.fromListWith (flip (++)) [(enCost x,[x]) | x<-okE]) M.empty M.empty M.empty M.empty M.empty [] S.empty 0 0 0 0 False
                   (M.fromListWith (+) ([("type:AtomGated",gatedAtoms) | gatedAtoms>0]++[(k,1) | k<-rejE])) 0 cmap (length infos*length (concat (scBinds sc))) maxBound False M.empty 0 M.empty
+                  si M.empty M.empty M.empty M.empty 0 0
       in b0
     nonMin=let xs=[nodeInfo sc e | sc<-scopes, e<-atomsFor sc, isNode e] in (sum [r | (_,r,_)<-xs],sum [s | (_,_,s)<-xs])
     -- frame-level output necessary conditions of a bank (sound for every expression built on top)
@@ -384,11 +563,11 @@ searchF1Domain universe cfg pairs
           intern (acc,vs,a) en=let key=(enKind en,enVal en) in case M.lookup key vs of
             Just value->(en {enVal=value}:acc,vs,a+1)
             Nothing->(en:acc,M.insert key (enVal en) vs,a)
-          keptB=reverse keptRev
+          (cids',keptB)=assignClasses (bkClassIds bank) (reverse keptRev)
           truncE=length keptL>room
       in bank { bkAtomsPending=M.delete k (bkAtomsPending bank), bkAtomsByTier=M.insert k keptB (bkAtomsByTier bank)
               , bkSeen=seen', bkAtomDone=k, bkEntries=bkEntries bank+length keptB, bkOE=bkOE bank+(if totalOrder then 0 else oe), bkTrunc=bkTrunc bank || truncE
-              , bkValues=values', bkAliases=aliases' }
+              , bkValues=values', bkAliases=aliases', bkClassIds=cids' }
     -- Lazily materialize the bounded bottom-up sub-expression bank up to min d buCap.
     ensureSubBank cv d bank=
       let target=min d buCap
@@ -410,14 +589,14 @@ searchF1Domain universe cfg pairs
           intern (acc,vs,a) en=let key=(enKind en,enVal en) in case M.lookup key vs of
             Just value->(en {enVal=value}:acc,vs,a+1)
             Nothing->(en:acc,M.insert key (enVal en) vs,a)
-          keptC=reverse keptRev
+          (cids',keptC)=assignClasses (bkClassIds bank) (reverse keptRev)
           truncE=length keptL>room
           tierAll=atomsK++keptC
           bank1=bank { bkPending=M.delete k (bkPending bank), bkTiers=M.insert k tierAll (bkTiers bank)
                      , bkBySig=foldl' (\m en->M.insertWith (flip (++)) (enKind en,enSig en) [en] m) (bkBySig bank) tierAll
                      , bkByFrame=foldl' (\m en->M.insertWith (flip (++)) (enSig en) [en] m) (bkByFrame bank) tierAll
                      , bkAll=bkAll bank++tierAll, bkSeen=seen', bkComboDone=k, bkEntries=bkEntries bank+length keptC, bkOE=bkOE bank+(if totalOrder then 0 else oe), bkTrunc=bkTrunc bank || truncE
-                     , bkValues=values', bkAliases=aliases' }
+                     , bkValues=values', bkAliases=aliases', bkClassIds=cids' }
       in if bkTrunc bank1 || k>=buCap then bank1 else combineSubTier cv tierAll bank1
     combineSubTier cv new bank=foldl' (\b (idx,en)->if bkTrunc b then b else combineOne cv idx en b) bank (zip [0::Int ..] new)
       where newSet=M.fromList (zip [0::Int ..] new)
@@ -433,16 +612,24 @@ searchF1Domain universe cfg pairs
                   diffs=concat [[(HDiff (enExpr en) (enExpr p),en,p),(HDiff (enExpr p) (enExpr en),p,en)] | p<-sameSigOlder]++[(HDiff (enExpr en) (enExpr p),en,p) | p<-sameSigTier, totalOrder || enExpr p/=enExpr en]
                   muls=if not (fcMul cfg) || not allowBin then [] else concat [[(HMul (enExpr en) (enExpr p),en,p),(HMul (enExpr p) (enExpr en),p,en)] | p<-older]++[(HMul (enExpr en) (enExpr p),en,p) | p<-sameTierAll]
                   frames=[(HFrame (enExpr en),en,en) | enCost en+1<=buCap, totalOrder || not (isFrame (enExpr en))]
-              in foldl' (trySubCombo cv') b (frames++unionsAll++diffs++muls)
+                  -- geometry (normal forms only: exact identities, see F1Lang.shapeNormalTop)
+                  transforms=[(e',en,en) | geo, enCost en+1<=buCap, d<-nonIdentityD4, let e'=HTransform d (enExpr en), shapeNormalTop e']
+                  translates=[(e',en,en) | geo, enKind en==KCanvas, (i,j)<-vecCands (bkScope b), let e'=HTranslate i j (enExpr en), shapeNormalTop e', exprCost b e'<=buCap]
+                  intersects=[(e',l,r) | geo, p<-sameSigOlder++[q | q<-sameTierLater, enKind q==enKind en, enSig q==enSig en], enExpr p/=enExpr en
+                             , let (l,r)=if enExpr en<enExpr p then (en,p) else (p,en), let e'=HIntersect (enExpr l) (enExpr r), shapeNormalTop e']
+                  concats=[(e',l,r) | geo, allowBin, (l,r)<-concat [[(en,p),(p,en)] | p<-older]++[(en,p) | p<-sameTierAll], ax<-[AX,AY]
+                          , let e'=HConcat ax (enExpr l) (enExpr r), shapeNormalTop e']
+                  normalOnly xs=if geo then [x | x@(e',_,_)<-xs, shapeNormalTop e'] else xs
+              in foldl' (trySubCombo cv') b (frames++normalOnly (unionsAll++diffs++muls)++transforms++translates++intersects++concats)
     isFrame e=case e of HFrame _->True; _->False
     trySubCombo cv b (expr,l,r)
       | bkTrunc b = b
       | bkCombos b>=fcComboBudget cfg = b {bkTrunc=True}
       | bkWork b>=bkLimit b = b {bkTrunc=True,bkWorkCut=True}
       | otherwise =
-          let b'=b {bkCombos=bkCombos b+1,bkWork=bkWork b+sum [either (const 1) (\(w,h,_)->1+w*h `div` 64) v | v<-concat (enVal l)]}
+          let (b',cval)=evalCombo (b {bkCombos=bkCombos b+1}) expr l r
               rej k=b' {bkRej=M.insertWith (+) k 1 (bkRej b')}
-          in case comboVal expr (enVal l) (enVal r) of
+          in case cval of
                Left k->rej k
                Right val->
                  let en=mkEntryB b' expr val
@@ -457,80 +644,116 @@ searchF1Domain universe cfg pairs
                  (Just kd,Just sig)->M.findWithDefault [] (kd,sig) (bkBySig bank)
                  (_,Just sig)->M.findWithDefault [] sig (bkByFrame bank)
                  _->bkAll bank
-      in [en | en<-pool, enCost en<=maxC, taskSatisfies tc (enKind en) (enVal en)]
+          (bank1,gid)=goalIdOf tc bank
+      in filterSat gid tc bank1 [en | en<-pool, enCost en<=maxC]
     synthUpTo cv maxC tc bank
       | maxC<=0 || bkTrunc bank || not (taskConsistent tc) = (bank,[])
       | maxC<=buCap =
           let bank1=ensureSubBank cv maxC bank
-          in if bkTrunc bank1 then (bank1,[]) else (bank1,querySubBank maxC tc bank1)
+          in if bkTrunc bank1 then (bank1,[]) else querySubBank maxC tc bank1
       | otherwise =
-          let bank1=ensureSubBank cv buCap bank
-              baseMatches=if bkTrunc bank1 then [] else querySubBank buCap tc bank1
+          let bank1p=ensureSubBank cv buCap bank
+              (bank1,baseMatches)=if bkTrunc bank1p then (bank1p,[]) else querySubBank buCap tc bank1p
               (bank2,highMatches)=foldl' (\(b,acc) c->if bkTrunc b then (b,acc) else let (b',es)=synthExact cv c tc b in (b',acc++es)) (bank1,[]) [buCap+1..maxC]
           in (bank2,baseMatches++highMatches)
-    goalKey k tc=(k,tcPerCase tc,tcUnassigned tc,tcRequiredKind tc,tcRequiredSig tc,tcAllowCanvasPart tc,tcHasBefore tc)
+    goalKey k tc=(k,tcKeyOf tc)
     synthExact cv k tc bank
       | k<=0 || bkTrunc bank || not (taskConsistent tc) = (bank,[])
       | Just cached<-M.lookup (goalKey k tc) (bkMemo bank) = (bank,cached)
       | otherwise =
-          let bank1=finalizeAtomsUpTo k bank
-          in if bkTrunc bank1 then (bank1,[])
+          let bank1a=finalizeAtomsUpTo k bank
+          in if bkTrunc bank1a then (bank1a,[])
              else
-               let atomMatches=[en | en<-M.findWithDefault [] k (bkAtomsByTier bank1), taskSatisfies tc (enKind en) (enVal en)]
+               let (bank1g,gid)=goalIdOf tc bank1a
+                   (bank1,atomMatches)=filterSat gid tc bank1g (M.findWithDefault [] k (bkAtomsByTier bank1g))
                    (bank2,frameMatches)=
                      if k<2 || not (canBeFrame tc) then (bank1,[])
                      else let (b',as)=synthExact cv (k-1) (propagateFrame tc) bank1
-                          in foldl' (tryBidCombo cv k tc) (b',[]) [(HFrame (enExpr a),a,a) | a<-as, totalOrder || not (isFrame (enExpr a))]
+                          in foldl' (tryBidCombo cv k gid tc) (b',[]) [(HFrame (enExpr a),a,a) | a<-as, totalOrder || not (isFrame (enExpr a))]
                    (bank3,unionMatches)=
                      if k<3 || bkTrunc bank2 then (bank2,[])
                      else let (b',as)=synthUpTo cv (k-2) (propagateUnionOperand tc) bank2
-                          in foldl' (synthUnionWith cv k tc) (b',[]) as
+                          in foldl' (synthUnionWith cv k gid tc) (b',[]) as
                    (bank4,diffMatches)=
                      if k<3 || bkTrunc bank3 then (bank3,[])
                      else let (b',as)=synthUpTo cv (k-2) (propagateDiffLeft tc) bank3
-                          in foldl' (synthDiffWith cv k tc) (b',[]) as
+                          in foldl' (synthDiffWith cv k gid tc) (b',[]) as
                    (bank5,mulMatches)=
                      if not (fcMul cfg) || k<3 || bkTrunc bank4 || not (mulKindOk tc) then (bank4,[])
                      else let (b',bs)=synthUpTo cv (k-2) (propagateMulRight tc) bank4
-                          in foldl' (synthMulWith cv k tc) (b',[]) bs
-                   allMatches=atomMatches++reverse frameMatches++reverse unionMatches++reverse diffMatches++reverse mulMatches
+                          in foldl' (synthMulWith cv k gid tc) (b',[]) bs
+                   (bank5g,geoMatches)=if not geo || bkTrunc bank5 then (bank5,[]) else synthGeometry cv k gid tc bank5
+                   allMatches=atomMatches++reverse frameMatches++reverse unionMatches++reverse diffMatches++reverse mulMatches++reverse geoMatches
                    (deduped,oeAdded)=dedupeGoal allMatches
-                   bank6=bank5 {bkOE=bkOE bank5+(if totalOrder then 0 else oeAdded),bkMemo=if bkTrunc bank5 then bkMemo bank5 else M.insert (goalKey k tc) deduped (bkMemo bank5)}
+                   bank6=bank5g {bkOE=bkOE bank5g+(if totalOrder then 0 else oeAdded),bkMemo=if bkTrunc bank5g then bkMemo bank5g else M.insert (goalKey k tc) deduped (bkMemo bank5g)}
                in (bank6,deduped)
+    -- Top-down geometry goals.  Transform: the exact inverse image of the goal; Intersect: both
+    -- operands contain the required cells; Concat: the left operand fixes the split; Translate:
+    -- the goal shifted back by the vector of every binding.  Every candidate is checked against
+    -- the goal itself by tryBidCombo.
+    synthGeometry cv k gid tc bank=
+      let normalG xs=if geo then [x | x@(e',_,_)<-xs, shapeNormalTop e'] else xs
+          (b1,m1)=if k<2 then (bank,[]) else
+            foldl' (\(b,acc) d->if bkTrunc b then (b,acc) else case propagateTransform d tc of
+                      Nothing->(b,acc)
+                      Just tcA->let (b',as)=synthExact cv (k-1) tcA b
+                                in foldl' (tryBidCombo cv k gid tc) (b',acc) (normalG [(HTransform d (enExpr a),a,a) | a<-as])) (bank,[]) nonIdentityD4
+          (b2,m2)=if k<3 || bkTrunc b1 then (b1,m1) else
+            let (b',as)=synthUpTo cv (k-2) (propagateIntersectOperand tc) b1
+            in foldl' (\(b,acc) a->if bkTrunc b then (b,acc) else case propagateIntersectRight tc (enKind a) (enSig a) (enVal a) of
+                         Nothing->(b,acc)
+                         Just tcR->let (bb,bs)=synthUpTo cv (k-2) tcR b
+                                   in foldl' (tryBidCombo cv k gid tc) (bb,acc) (normalG [(e',a,r) | r<-bs, enCost a+enCost r+1>=k, enExpr a<enExpr r, let e'=HIntersect (enExpr a) (enExpr r), exprCost bb e'==k])) (b',m1) as
+          (b3,m3)=if k<3 || bkTrunc b2 || not (mulKindOk tc) then (b2,m2) else
+            foldl' (\(b,acc) ax->if bkTrunc b then (b,acc) else
+                      let (b',as)=synthUpTo cv (k-2) (propagateConcatLeft ax tc) b
+                      in foldl' (\(bb,acc') a->if bkTrunc bb then (bb,acc') else case propagateConcatRight ax tc (enVal a) of
+                                   Nothing->(bb,acc')
+                                   Just tcR->let (bc,bs)=synthUpTo cv (k-2) tcR bb
+                                             in foldl' (tryBidCombo cv k gid tc) (bc,acc') (normalG [(e',a,r) | r<-bs, enCost a+enCost r+1>=k, let e'=HConcat ax (enExpr a) (enExpr r), exprCost bc e'==k])) (b',acc) as) (b2,m2) [AX,AY]
+          (b4,m4)=if k<4 || bkTrunc b3 || not (tcAllowCanvasPart tc) then (b3,m3) else
+            foldl' (\(b,acc) (i,j)->if bkTrunc b then (b,acc) else case propagateShift (tc {tcRequiredKind=Just KCanvas}) (vecVals (bkScope b) i j) of
+                      Nothing->(b,acc)
+                      Just tcA | maybe True (==KCanvas) (tcRequiredKind tc)->
+                                   let (b',as)=synthUpTo cv (k-3) tcA b
+                                   in foldl' (tryBidCombo cv k gid tc) (b',acc) (normalG [(e',a,a) | a<-as, let e'=HTranslate i j (enExpr a), exprCost b' e'==k])
+                               | otherwise->(b,acc)) (b3,m3) (vecCands (bkScope b3))
+      in (b4,m4)
     mulKindOk tc=case tcRequiredKind tc of Nothing->True; Just KFree->True; _->False
     exprCost b expr=shapeSharedCost expr+interpretationCost (bkCShape b) expr
-    synthUnionWith cv k tc (b,acc) a
+    synthUnionWith cv k gid tc (b,acc) a
       | bkTrunc b = (b,acc)
       | otherwise = case propagateUnionRight tc (enKind a) (enSig a) (enVal a) of
           Nothing->(b,acc)
           Just tcR->
             let (b1,bs)=synthUpTo cv (k-2) tcR b
                 unionPairs=[(expr,a,r) | r<-bs, enCost a+enCost r+1>=k, totalOrder || (enExpr a<enExpr r), let expr=HUnion (enExpr a) (enExpr r), exprCost b1 expr==k]
-            in foldl' (tryBidCombo cv k tc) (b1,acc) unionPairs
-    synthDiffWith cv k tc (b,acc) a
+            in foldl' (tryBidCombo cv k gid tc) (b1,acc) (normalPairs unionPairs)
+    normalPairs xs=if geo then [x | x@(e',_,_)<-xs, shapeNormalTop e'] else xs
+    synthDiffWith cv k gid tc (b,acc) a
       | bkTrunc b = (b,acc)
       | otherwise = case propagateDiffRight tc (enKind a) (enSig a) (enVal a) of
           Nothing->(b,acc)
           Just tcR->
             let (b1,bs)=synthUpTo cv (k-2) tcR b
                 diffPairs=[(expr,a,r) | r<-bs, enCost a+enCost r+1>=k, totalOrder || enExpr a/=enExpr r, let expr=HDiff (enExpr a) (enExpr r), exprCost b1 expr==k]
-            in foldl' (tryBidCombo cv k tc) (b1,acc) diffPairs
-    synthMulWith cv k tc (b,acc) r
+            in foldl' (tryBidCombo cv k gid tc) (b1,acc) (normalPairs diffPairs)
+    synthMulWith cv k gid tc (b,acc) r
       | bkTrunc b = (b,acc)
       | otherwise = case propagateMulLeft tc (enVal r) of
           Nothing->(b,acc)
           Just tcL->
             let (b1,as)=synthUpTo cv (k-2) tcL b
                 mulPairs=[(expr,a,r) | a<-as, enCost a+enCost r+1>=k, let expr=HMul (enExpr a) (enExpr r), exprCost b1 expr==k]
-            in foldl' (tryBidCombo cv k tc) (b1,acc) mulPairs
-    tryBidCombo cv targetK tc (b,acc) (expr,l,r)
+            in foldl' (tryBidCombo cv k gid tc) (b1,acc) (normalPairs mulPairs)
+    tryBidCombo cv targetK gid tc (b,acc) (expr,l,r)
       | bkTrunc b = (b,acc)
       | bkCombos b>=fcComboBudget cfg = (b {bkTrunc=True},acc)
       | bkWork b>=bkLimit b = (b {bkTrunc=True,bkWorkCut=True},acc)
       | otherwise =
-          let b'=b {bkCombos=bkCombos b+1,bkWork=bkWork b+sum [either (const 1) (\(w,h,_)->1+w*h `div` 64) v | v<-concat (enVal l)]}
+          let (b',cval)=evalCombo (b {bkCombos=bkCombos b+1}) expr l r
               rej k=(b' {bkRej=M.insertWith (+) k 1 (bkRej b')},acc)
-          in case comboVal expr (enVal l) (enVal r) of
+          in case cval of
                Left k->rej k
                Right val->
                  let en=mkEntryB b' expr val
@@ -539,14 +762,15 @@ searchF1Domain universe cfg pairs
                       Left k->rej k
                       Right _->
                         if not totalOrder && all (all (either (const False) (\(_,_,c)->IS.null c))) val then rej "algebra:EmptyResult"
-                        else if taskSatisfies tc (enKind en) val then (b',en:acc)
-                        else (b',acc)
+                        else let (b2,en')=classify b' en
+                                 (b3,ok)=satClass gid tc b2 en'
+                             in if ok then (b3,en':acc) else (b3,acc)
     dedupeGoal xs=
       let (kept,oe,_)=foldl' (\(acc,o,sn) en->let key=if totalOrder then (enKind en,[],Just (enExpr en)) else (enKind en,enVal en,Nothing) in if S.member key sn then (acc,o+1,sn) else (en:acc,o,S.insert key sn)) ([],0::Int,S.empty) xs
       in (reverse kept,oe)
-    mkEntryB b expr val=let cs=interpretationCost (bkCShape b) expr in Entry expr (shapeSharedCost expr+cs) cs val (shapeKind expr) (sigOf val)
+    mkEntryB b expr val=let cs=interpretationCost (bkCShape b) expr in Entry expr (shapeSharedCost expr+cs) cs val (shapeKind expr) (sigOf val) (-1)
     -- values of a combination (the interpreter's semantics on frames); Left = rejection kind
-    comboVal expr lv rv=case expr of
+    comboVal si expr lv rv=case expr of
       HFrame _->Right (mapVal (\(w,h,_)->Right (w,h,IS.fromList [y*64+x | x<-[0..w-1], y<-[0..h-1]])) lv)
       HUnion _ _->binop (\(w1,h1,a) (w2,h2,c)->if (w1,h1)/=(w2,h2) then Left "FrameMismatch" else Right (w1,h1,IS.union a c)) "algebra:RedundantUnion"
       HDiff _ _->binop (\(w1,h1,a) (w2,h2,c)->if (w1,h1)/=(w2,h2) then Left "FrameMismatch" else Right (w1,h1,IS.difference a c)) "algebra:RedundantDiff"
@@ -554,6 +778,13 @@ searchF1Domain universe cfg pairs
                     identity=all (all id) (zipWith (zipWith (\x y->unitShape x || unitShape y)) lv rv)
                 in if not totalOrder && identity then Left "algebra:MulIdentity"
                    else if any (any (either (=="MulFrameOver30") (const False))) v then Left "algebra:MulFrameOver30" else Right v
+      HTransform d _->Right (mapVal (Right . d4ApplyPacked d) lv)
+      HIntersect _ _->binop (\(w1,h1,a) (w2,h2,c)->if (w1,h1)/=(w2,h2) then Left "FrameMismatch" else Right (w1,h1,IS.intersection a c)) "algebra:RedundantIntersect"
+      HConcat ax _ _->let v=zipVal (concatB ax) lv rv
+                      in if any (any (either (=="FrameMismatch") (const False))) v then Left "type:FrameMismatch"
+                         else if any (any (either (=="ConcatFrameOver30") (const False))) v then Left "algebra:ConcatFrameOver30" else Right v
+      -- a binding whose shift leaves the frame is undefined for that binding only (interpreter semantics)
+      HTranslate i j _->Right (zipWith (zipWith (\v d->do x<-v; dxy<-d; shiftB dxy x)) lv (vecVals si i j))
       _->Left "type:NotACombination"
       where binop f redundantKey=
               let v=zipVal f lv rv
@@ -574,10 +805,17 @@ searchF1Domain universe cfg pairs
     incumbent st=case stFits st of []->Nothing; fs->Just (minimum [t | (_,_,_,t)<-fs])
     -- Equality is processed as well: display caps never stop certification or
     -- the search for a cheaper fit. All deferred shape layers remain queued.
-    finished st=totalOrder && case (incumbent st,frontier st) of
-      (Just _,Nothing)->True
-      (Just u,Just lb)->lb>u
-      _->False
+    -- fcCostSlack keeps the search going over a window of costs above the best fit: the
+    -- optimality statement is unchanged (the bound must exceed best + slack >= best) and the
+    -- retained alternatives then include every fit of the window, for candidate selection.
+    -- A first layer (LayerPartial) is not a complete program: its search ends when enough
+    -- partial fits are collected or the queue is exhausted, never by the incumbent rule.
+    finished st
+      | partialLayer = length (stFits st)>=max 1 (fcLayerPartials cfg)
+      | otherwise = totalOrder && case (incumbent st,frontier st) of
+          (Just _,Nothing)->True
+          (Just u,Just lb)->lb>u+max 0 (fcCostSlack cfg)
+          _->False
     final=loop st0
     loop st
       | finished st = st
@@ -592,7 +830,7 @@ searchF1Domain universe cfg pairs
           Nothing->st
           Just ((pr,_,si,k),q')->
             case stFirst st of
-              Just (_,_,fp) | not totalOrder && (pr>fp || length (stFits st)>=fcAlternatives cfg) -> st
+              Just (_,_,fp) | not totalOrder && not partialLayer && (pr>fp || length (stFits st)>=fcAlternatives cfg) -> st
               _->let sk=skels M.! si
                      key=(skScope sk,skCanvas sk)
                      bank0=M.findWithDefault (newBank (skScope sk) (skCanvas sk)) key (stBanks st)
@@ -603,7 +841,7 @@ searchF1Domain universe cfg pairs
                  in loop (if totalOrder then st1 {stReady=foldl' enqueue (stReady st1) entries} else foldl' (expand pr sk) st1 entries)
     expand pr sk st en
       | stChecks st>=fcCheckBudget cfg || stVerifs st>=fcProgramBudget cfg || globalWork st>=fcWorkBudget cfg = st
-      | not totalOrder && isJust (stFirst st) && length (stFits st)>=fcAlternatives cfg = st
+      | not totalOrder && not partialLayer && isJust (stFirst st) && length (stFits st)>=fcAlternatives cfg = st
       | not (kindCompatible (enKind en) (skPos sk)) = st {stRej=M.insertWith (+) "type:FramePositionKind" 1 (stRej st)}
       | otherwise =
           let i=stChecks st
@@ -615,11 +853,20 @@ searchF1Domain universe cfg pairs
                Left (k,why)->rej k why
                Right ()->
                  let st2=st' {stVerifs=stVerifs st'+1}
-                     exact=and [either (const False) ((==y) . f1Grid) (runF1Env env prog) | (env,(_,y))<-zip envs pairs]
+                     exact=case layer of
+                       Nothing->and [either (const False) ((==y) . f1Grid) (runF1Env env prog) | (env,(_,y))<-zip envs pairs]
+                       -- a first layer: executable, on the output canvas, painting only cells that agree with the output, covering its own required cells
+                       Just LayerPartial->and [ either (const False) (\ex->f1Canvas ex==dimensions y && all (\(q,c)->M.lookup q om==Just c) (M.toList (f1Painted ex)) && req `S.isSubsetOf` M.keysSet (f1Painted ex)) (runF1Env env prog)
+                                              | (env,(_,y),om,req)<-zip4 envs pairs outMaps (skRequired sk) ]
+                       -- a second layer: the two-layer scene renders every training output
+                       Just (LayerResidual first _)->
+                         let scene=F1Scene (fpCanvas prog) (fpBase prog) [layerOfProgram first,layerOfProgram prog]
+                         in and [either (const False) ((==y) . f1Grid) (runF1SceneEnv env scene) | (env,(_,y))<-zip envs pairs]
                  in if not exact then st2 {stRej=M.insertWith (+) "verify:CheckPassedButRenderDiffers" 1 (stRej st2)}
                     else let total=f1ProgramCostWithShape prog (enCShape en)
                              allFits=(i,pr,prog,total):stFits st2
-                             retained=if totalOrder then take (max 1 (fcAlternatives cfg)) (sortOn (\(j,_,_,t)->(t,j)) allFits) else allFits
+                             keep=if partialLayer then max 1 (fcLayerPartials cfg) else max 1 (fcAlternatives cfg)
+                             retained=if totalOrder || partialLayer then take keep (sortOn (\(j,_,_,t)->(t,j)) allFits) else allFits
                          in st2 {stFits=retained,stFitsOmitted=stFitsOmitted st2+length allFits-length retained,stFirst=case stFirst st2 of Nothing->Just (i,stVerifs st2,pr); x->x}
     kindCompatible kd pos=case kd of
       KCanvas->pos==(COrigin,COrigin)
@@ -662,10 +909,16 @@ searchF1Domain universe cfg pairs
       , frVisit=reverse (stVisit final), frSamples=reverse (stSamples final), frWork=globalWork final
       , frSearchStatus=searchStatus,frOptimal=optimal,frFrontierBound=if totalOrder && not bankTrunc then frontier final else Nothing
       , frObservationalAliases=sum (map bkAliases banksF),frFitsOmitted=stFitsOmitted final
-      , frRelationQueries=relationQueries,frRelationRejected=relationQueries-sum [length (relatedFor sc) | sc<-scopes] }
+      , frRelationQueries=relationQueries,frRelationRejected=relationQueries-sum [length (relatedFor sc) | sc<-scopes]
+      , frClassEvals=sum (map bkClassEvals banksF), frClassHits=sum (map bkClassHits banksF)
+      , frClassPrefix=if not classes then [] else
+          [ ("set_mask",length (nub (map maskKey (setsForMask 12))),length (setsForMask 12)),("part_mask",length (nub (map maskKey (setsForMask 4))),length (setsForMask 4))
+          , ("integer_sets",length (nub (map countKey setsForInts)),length setsForInts),("unique_objects",length (nub (map uniqueKey uniques)),length uniques)
+          , ("scopes",length (nub (map scopeKey scopes)),length scopes),("sets_available",length (nub (map maskKey setsNonEmpty)),length setsNonEmpty) ] }
     relationQueries=length [() | fcReferents cfg,sc<-scopes,scExpr sc/=Once,_role<-[minBound..maxBound :: ObjectRole]]
-    optimal=totalOrder && null truncReasons && isJust bestFit && finished final
-    searchStatus | not totalOrder = "LegacyHeuristic"
+    optimal=totalOrder && isNothing layer && null truncReasons && isJust bestFit && finished final
+    searchStatus | isJust layer = "LayerOfResidualSearch"
+                 | not totalOrder = "LegacyHeuristic"
                  | not (null truncReasons) = "Truncated"
                  | optimal = "OptimalInDeclaredUniverse"
                  | S.null (stQueue final) && M.null (stReady final) = "Exhausted"
@@ -699,21 +952,52 @@ boxDimsB c | IS.null c = (0,0)
 sigOf :: Val -> Sig
 sigOf=map (map (either (const (-1,-1)) (\(w,h,_)->(w,h))))
 
+-- The first n observation classes (in order of first appearance: the input is cost-sorted, so
+-- classes are ordered by their cheapest structure), each with at most m of its structures.
+-- A bounded prefix then spends its slots on distinct observations instead of on several
+-- interpretations of one observation, and every kept class keeps its interpretations.
+classPrefixBy :: Ord k => Int -> Int -> (a -> k) -> [a] -> [a]
+classPrefixBy n m key xs=
+  let order=dedupeBy id (map key xs)
+      groups=M.fromListWith (flip (++)) [(key x,[x]) | x<-xs]
+  in concat [take (max 1 m) (M.findWithDefault [] k groups) | k<-take (max 0 n) order]
+
+-- At most n elements in total, classes first: the cheapest structure of every class, then the
+-- second structure of every class, and so on (for prefixes whose TOTAL size is the bound).
+classRoundRobin :: Ord k => Int -> (a -> k) -> [a] -> [a]
+classRoundRobin n key xs=
+  let order=dedupeBy id (map key xs)
+      groups=M.fromListWith (flip (++)) [(key x,[x]) | x<-xs]
+      rounds gs=case [g | g<-gs, not (null g)] of
+        []->[]
+        live->map head live++rounds (map tail live)
+  in take (max 0 n) (rounds [M.findWithDefault [] k groups | k<-order])
+
+-- the operator of a combination, as the key of the class-level evaluation memo
+opTag :: ShapeE -> String
+opTag e=case e of
+  HFrame _->"F"; HUnion _ _->"U"; HDiff _ _->"D"; HMul _ _->"M"; HIntersect _ _->"I"
+  HTransform d _->"T"++show (fromEnum d); HConcat ax _ _->"C"++axisText ax; HTranslate i j _->"S"++show (i,j)
+  _->"?"
+
 -- does a shape expression mention the scope variable?
 usesVar :: ShapeE -> Bool
 usesVar e=case e of
   HObj o->obj o; HInCanvas o->obj o; HNode _ o _->obj o; HRowBand o->obj o; HColBand o->obj o
   HSet _->False; HPart _ _->False; HRect a b->int a || int b; HDiag a _->int a; HFrame a->usesVar a
   HUnion a b->usesVar a || usesVar b; HDiff a b->usesVar a || usesVar b; HMul a b->usesVar a || usesVar b
+  HTransform _ a->usesVar a; HTranslate i j a->int i || int j || usesVar a
+  HConcat _ a b->usesVar a || usesVar b; HIntersect a b->usesVar a || usesVar b
   where obj o=case o of OVar->True; ORelated _ anchor->obj anchor; _->False
-        int i=case i of IWidth o->obj o; IHeight o->obj o; _->False
+        int i=case i of IWidth o->obj o; IHeight o->obj o; INeg j->int j; _->False
 
 isNode :: ShapeE -> Bool
 isNode e=case e of HNode{}->True; _->False
 nodeSubterms :: ShapeE -> [ShapeE]
 nodeSubterms e=nub (go e)
   where go x=case x of
-          HNode{}->[x]; HFrame a->go a; HUnion a b->go a++go b; HDiff a b->go a++go b; HMul a b->go a++go b; _->[]
+          HNode{}->[x]; HFrame a->go a; HUnion a b->go a++go b; HDiff a b->go a++go b; HMul a b->go a++go b
+          HTransform _ a->go a; HTranslate _ _ a->go a; HConcat _ a b->go a++go b; HIntersect a b->go a++go b; _->[]
 
 zip8 :: [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [g] -> [h] -> [(a,b,c,d,e,f,g,h)]
 zip8 (a:as) (b:bs) (c:cs) (d:ds) (e:es) (f:fs) (g:gs) (h:hs)=(a,b,c,d,e,f,g,h):zip8 as bs cs ds es fs gs hs
@@ -725,7 +1009,7 @@ _unusedF1=let _=(mapMaybe :: (Int->Maybe Int)->[Int]->[Int],fromMaybe (0::Int),r
 -- ---------------------------------------------------------------- metrics / JSON
 
 f1MetricNames :: [String]
-f1MetricNames=words "f1_attempted f1_status_code f1_train_exact f1_work f1_checks f1_verifications f1_first_fit_check f1_first_fit_verifications f1_first_fit_priority f1_cost f1_shape_cost f1_alternatives f1_rej_type f1_rej_algebra f1_rej_output f1_truncated f1_skeletons f1_skeletons_rejected f1_scopes f1_atoms f1_bank_entries f1_combos f1_oe_merged f1_gated f1_merged_equivalent f1_shape_masks f1_shape_minimal_asts f1_shape_tied_masks f1_shape_above_budget f1_nonmin_requests f1_nonmin_successes f1_uses_mul f1_uses_mono8 f1_uses_node f1_scope_kind f1_selected_after_old_failure f1_old_paths_skipped"
+f1MetricNames=words "f1_attempted f1_status_code f1_train_exact f1_work f1_checks f1_verifications f1_first_fit_check f1_first_fit_verifications f1_first_fit_priority f1_cost f1_shape_cost f1_alternatives f1_rej_type f1_rej_algebra f1_rej_output f1_truncated f1_skeletons f1_skeletons_rejected f1_scopes f1_atoms f1_bank_entries f1_combos f1_oe_merged f1_gated f1_merged_equivalent f1_shape_masks f1_shape_minimal_asts f1_shape_tied_masks f1_shape_above_budget f1_nonmin_requests f1_nonmin_successes f1_uses_mul f1_uses_mono8 f1_uses_node f1_scope_kind f1_selected_after_old_failure f1_old_paths_skipped f1_layers f1_uses_geometry f1_class_evals f1_class_hits"
 
 f1Metrics :: F1Result -> [(String,Int)]
 f1Metrics r=
@@ -742,7 +1026,10 @@ f1Metrics r=
      ,("f1_shape_masks",ssMasks ss),("f1_shape_minimal_asts",ssASTs ss),("f1_shape_tied_masks",ssTiedMasks ss),("f1_shape_above_budget",ssAboveBudget ss)
      ,("f1_nonmin_requests",ssNonMinRequests ss),("f1_nonmin_successes",ssNonMinSuccesses ss)
      ,("f1_uses_mul",has "Mul("),("f1_uses_mono8",has "/8"),("f1_uses_node",if any (`isIn` txt) ["Subtrahend(","Minuend(","LeftFactor(","RightFactor(","UnionOverlap("] then 1 else 0)
-     ,("f1_scope_kind",case frProgram r of Nothing->0; Just p->case fpScope p of Once->1; With _->2; MapEach _->3)]
+     ,("f1_scope_kind",case frProgram r of Nothing->0; Just p->case fpScope p of Once->1; With _->2; MapEach _->3)
+     ,("f1_layers",maybe 0 (length . fsLayers) (f1ResultScene r))
+     ,("f1_uses_geometry",if maybe False (any (shapeUsesGeometry . flShape) . fsLayers) (f1ResultScene r) then 1 else 0)
+     ,("f1_class_evals",frClassEvals r),("f1_class_hits",frClassHits r)]
   where isIn a b=any (\t->take (length a) t==a) (tails' b)
         tails' s=case s of []->[[]]; (_:xs)->s:tails' xs
 
@@ -758,6 +1045,11 @@ f1ResultJSON pairs r=jobj
   ,("relational_queries_offered",show (frRelationQueries r)),("relational_queries_rejected_on_inputs",show (frRelationRejected r))
   ,("description_cost",jmaybe (show . f1Cost) (frProgram r)),("structural_penalty",jmaybe show (frShapeCost r))
   ,("program",jmaybe f1JSON (frProgram r)),("program_text",jmaybe jstr (fmap f1Text (frProgram r)))
+  ,("scene",jmaybe f1SceneJSON (frScene r)),("scene_text",jmaybe jstr (fmap f1SceneText (frScene r)))
+  ,("scene_alternatives",jarr [jobj [("cost_total",show t),("text",jstr (f1SceneText sc))] | (sc,t)<-frSceneFits r])
+  ,("layer_search",jobj ([("note",jstr (frLayerNote r))]++[(k,show v) | (k,v)<-frLayerStats r]))
+  ,("observation_classes",jobj [("class_evaluations",show (frClassEvals r)),("class_reuses",show (frClassHits r))
+     ,("prefixes",jarr [jobj [("prefix",jstr nm),("classes",show c),("structures",show m)] | (nm,c,m)<-frClassPrefix r])])
   ,("cost_total",jmaybe show (frCost r)),("cost_shape",jmaybe show (frShapeCost r)),("cost_program_shared",jmaybe (show . f1Cost) (frProgram r)),("cost_program_tree",jmaybe (show . f1TreeCost) (frProgram r))
   ,("alternatives",jarr [jobj [("check_index",show i),("cost_total",show t),("text",jstr (f1Text p))] | (i,p,t)<-frFits r])
   ,("expanded_per_cost_layer",jobj [(show k,show v) | (k,v)<-M.toList (frLayers r)])
@@ -769,13 +1061,19 @@ f1ResultJSON pairs r=jobj
   ,("shape_algebra",shapeStatsJSON (frShape r))
   ,("visit_order",jarr [jobj [("check_index",show i),("priority",show p),("text",jstr t)] | (i,p,t)<-frVisit r])
   ,("reject_samples",jarr [jobj [("kind",jstr k),("detail",jstr d)] | (k,d)<-frSamples r])
+  ,("scene_witness",case frScene r of
+      Nothing->"[]"
+      Just sc->jarr [ case runF1Scene sc x of
+                        Left e->jobj [("pair_index",show j),("error",jstr (errorText e)),("exact",jbool False)]
+                        Right ex->jobj [("pair_index",show j),("paints",show (length (f1Bindings ex))),("painted_cells",show (M.size (f1Painted ex))),("exact",jbool (f1Grid ex==y))]
+                    | (j,(x,y))<-zip [0::Int ..] pairs ])
   ,("witness",case frProgram r of
       Nothing->"[]"
       Just p->jarr [ case runF1 p x of
                        Left e->jobj [("pair_index",show j),("error",jstr (errorText e)),("exact",jbool False)]
                        Right ex->jobj [("pair_index",show j),("bindings",show (length (f1Bindings ex))),("painted_cells",show (M.size (f1Painted ex))),("canvas",jarr [show (gridWidth (f1Canvas ex)),show (gridHeight (f1Canvas ex))]),("exact",jbool (f1Grid ex==y))]
                    | (j,(x,y))<-zip [0::Int ..] pairs ])
-  ,("config",jobj [("mode",jstr (show (fcMode c))),("total_cost",jbool (fcTotalCost c)),("relational_referents",jbool (fcReferents c)),("only",jbool (fcOnly c)),("mono8",jbool (fcMono8 c)),("mul",jbool (fcMul c)),("activation",jbool (fcActivation c)),("refinement",jbool (fcRefinement c)),("on_demand",jbool (fcOnDemand c))
+  ,("config",jobj [("mode",jstr (show (fcMode c))),("total_cost",jbool (fcTotalCost c)),("relational_referents",jbool (fcReferents c)),("geometry",jbool (fcGeometry c)),("classes",jbool (fcClasses c)),("class_members",show (fcClassMembers c)),("cost_slack",show (fcCostSlack c)),("layers",show (fcLayers c)),("layer_branches",show (fcLayerBranches c)),("layer_partials",show (fcLayerPartials c)),("only",jbool (fcOnly c)),("mono8",jbool (fcMono8 c)),("mul",jbool (fcMul c)),("activation",jbool (fcActivation c)),("refinement",jbool (fcRefinement c)),("on_demand",jbool (fcOnDemand c))
      ,("max_shape_cost",show (fcMaxShapeCost c)),("program_budget",show (fcProgramBudget c)),("check_budget",show (fcCheckBudget c)),("combo_budget",show (fcComboBudget c)),("bank_budget",show (fcBankBudget c)),("work_budget",show (fcWorkBudget c)),("max_scopes",show (fcMaxScopes c)),("alternatives",show (fcAlternatives c))])
   ,("cases",show (frCases r))
   ,("exhaustiveness",jstr (if frSearchStatus r=="Truncated" then "ProvenNotExhausted" else case frStatus r of F1NoFit->"ProvenExhausted(bounded F1 grammar: generated scope/atom prefixes, shape cost <= max_shape_cost, single Paint layer)"; F1Truncated->"ProvenNotExhausted"; _->"Unknown"))

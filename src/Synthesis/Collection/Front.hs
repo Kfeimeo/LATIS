@@ -587,9 +587,10 @@ frontSearch mode conf examples
           emit [("scope",DG.jstr "F1Search"),("branch_id",DG.jstr "f1_search"),("parent_id",DG.jstr "task"),("event",DG.jstr "completed"),("status",DG.jstr (f1StatusText (F1S.frStatus res))),("prediction_ready",DG.jbool (F1S.frStatus res==F1TrainExact))
                ,("checks",show (F1S.frChecks res)),("verifications",show (F1S.frVerifications res)),("stop_reason",DG.jstr (case F1S.frStatus res of F1TrainExact->"FoundFit"; F1Truncated->"BudgetCut"; _->"NoFitYet"))
                ,("exhaustiveness",DG.jstr (case F1S.frStatus res of F1Truncated->"ProvenNotExhausted"; F1NoFit->"ProvenExhausted"; _->"Unknown")),("exhaustiveness_scope",DG.jstr "the bounded F1 grammar: legal views, scopes <= max_scopes, typed atoms, shape cost <= max_shape_cost, one Paint layer")]
-          case (F1S.frStatus res,F1S.frProgram res) of
-            (F1TrainExact,Just fp)->do
-              let cp=CP.mkConstructProgram "F1 typed Scene search; input only" (CP.SceneF1 fp)
+          -- a one-layer program, or (fcLayers = 2) a multi-layer scene when no single layer fits
+          case (F1S.frStatus res,maybe (fmap CP.SceneF1Layers (F1S.frScene res)) (Just . CP.SceneF1) (F1S.frProgram res)) of
+            (F1TrainExact,Just constructor)->do
+              let cp=CP.mkConstructProgram "F1 typed Scene search; input only" constructor
                   p=(mkProgram (Inline (Definition scanKey (Body (Lit 0,Lit 0) (Lit 0,Lit 0)) True)) M.empty M.empty) {progConstruct=Just cp,progSize=Nothing}
               setMetric "first_solution_work" (startWork+maybe (F1S.frChecks res) (+1) (F1S.frFirstFitCheck res)*length examples)
               let nodes=[RNode (tag c++"f1-program") "F1Program" [PConcept (CP.programText cp)] ["kind:"++programKind cp] "realization" | c<-cases]

@@ -311,7 +311,7 @@ runMechanismF1 out names seeds=do
       putStrLn (label++" "++name++(if isJust finished then " train="++show trainEx++" kind="++kind++" f1="++maybe "off" (f1StatusText . frStatus) r++" held="++show heldExact++maybe "" (\m->" expect_ok="++show m) matches else " timeout"))
       pure json
   writeFile (out </> "matrix.json") (arrayJSON (map arrayJSON rowsOut))
-  where programKindOf c=case cpConstructor c of SceneF1{}->"constructive_f1_scene"; Pack{}->"constructive_group_pack"; Place{}->"constructive_select_place"
+  where programKindOf c=case cpConstructor c of SceneF1{}->"constructive_f1_scene"; SceneF1Layers{}->"constructive_f1_layers"; Pack{}->"constructive_group_pack"; Place{}->"constructive_select_place"
 
 _unusedMech :: ()
 _unusedMech=let _=(fromMaybe (0::Int)) in ()

@@ -68,11 +68,11 @@ main=do
       -- Bidirectional constraint propagation checks
       trOk=propagateTranslate (Dimensions 4 4) [Coord 2 2,Coord 3 2] [Coord 2 2] (2,2) FrameAny
       trBad=propagateTranslate (Dimensions 4 4) [Coord 2 2] [Coord 1 2] (2,2) FrameAny
-      tcBase=TaskConstraint [[ShapeConstraint (IS.fromList [0,1]) (IS.fromList [64,65]) (FrameExact 2 2)]] [[PosFixed 0 0]] [[]] Nothing (Just [[(2,2)]]) True False FLayerFrame [M.empty] [Dimensions 2 2] [[1]]
+      tcBase=TaskConstraint [[ShapeConstraint (IS.fromList [0,1]) (IS.fromList [64,65]) (FrameExact 2 2)]] [[PosFixed 0 0]] [[]] Nothing (Just [[(2,2)]]) True False False FLayerFrame [M.empty] [Dimensions 2 2] [[1]]
       valA=[[Right (2,2,IS.fromList [0])]]
       valAWithForb=[[Right (2,2,IS.fromList [0,1,64])]]
       valMulR=[[Right (2,2,IS.fromList [0,1,64,65])]]
-      tcMul=TaskConstraint [[ShapeConstraint (IS.fromList [0,1,64,65]) (IS.fromList [2,3,66,67]) (FrameExact 4 2)]] [[PosFixed 0 0]] [[]] Nothing (Just [[(4,2)]]) True False FLayerFrame [M.empty] [Dimensions 4 2] [[1]]
+      tcMul=TaskConstraint [[ShapeConstraint (IS.fromList [0,1,64,65]) (IS.fromList [2,3,66,67]) (FrameExact 4 2)]] [[PosFixed 0 0]] [[]] Nothing (Just [[(4,2)]]) True False False FLayerFrame [M.empty] [Dimensions 4 2] [[1]]
       xorPairs=[(g [[1,0,0,1],[0,1,1,0]],g [[3,3],[3,3]]),(g [[1,1,0,1],[0,0,1,0]],g [[3,0],[3,0]])]
       rXor=searchF1WithUniverse (f1TotalCostCfg {fcMono8=False,fcActivation=False,fcMaxShapeCost=11}) [Once] [a,b] xorPairs
       -- Multi-object unassigned demand: two objects of colour 1 could both cover (1,1)

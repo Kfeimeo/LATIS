@@ -3,7 +3,7 @@ module ARC.StageDEvaluate
 import Synthesis.Collection.Front
 import Synthesis.Collection.Output.Induce (InduceConfig(..), InduceMode(..), induceOn)
 import Synthesis.Collection.Construct.Search (ConstructConfig(..), Schedule(..), constructOn, constructOff)
-import Synthesis.Collection.Construct.F1Search (F1Config(..), F1Mode(..), f1Off, f1ConstructCfg, f1FullCfg, f1TotalCostCfg, f1ReferentCfg)
+import Synthesis.Collection.Construct.F1Search (F1Config(..), F1Mode(..), f1Off, f1ConstructCfg, f1FullCfg, f1TotalCostCfg, f1ReferentCfg, f1GeometryCfg, f1ClassCfg, f1LayeredCfg, f1NextCfg)
 import Synthesis.Collection.Unified
 import ARC.StageAEvaluate (fullA)
 import ARC.StageBEvaluate (fullB)
@@ -142,6 +142,12 @@ namedConfigsD=
     ,("F1_FullOnly",e51full {construct=constructOff {ccF1=f1FullCfg {fcOnly=True}}})
     ,("F1_TotalCostOnly",e51full {construct=constructOff {ccF1=f1TotalCostCfg}})
     ,("F1_RelationalOnly",e51full {construct=constructOff {ccF1=f1ReferentCfg}})
+    -- opt-in extensions of F1_RelationalOnly, one mechanism each, and their combination (never part of a frozen matrix)
+    ,("F1_GeometryOnly",e51full {construct=constructOff {ccF1=f1GeometryCfg}})
+    ,("F1_ClassesOnly",e51full {construct=constructOff {ccF1=f1ClassCfg}})
+    ,("F1_LayeredOnly",e51full {construct=constructOff {ccF1=f1LayeredCfg}})
+    ,("F1_SlackOnly",e51full {construct=constructOff {ccF1=f1ReferentCfg {fcCostSlack=2}}})
+    ,("F1_NextOnly",e51full {construct=constructOff {ccF1=f1NextCfg}})
     ,("F1_ConstructOnly",e51full {construct=constructOff {ccF1=f1ConstructCfg {fcOnly=True}}})
     ,("F1_FullOnly_NoMul",e51full {construct=constructOff {ccF1=f1FullCfg {fcOnly=True,fcMul=False}}})
     ,("F1_FullOnly_NoMono8",e51full {construct=constructOff {ccF1=f1FullCfg {fcOnly=True,fcMono8=False}}})
