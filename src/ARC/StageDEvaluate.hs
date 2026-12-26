@@ -2,7 +2,8 @@ module ARC.StageDEvaluate
   ( namedConfigsD, configByNameD, configNamesD, fullD, stageDMetricsJSON, goalsJSON, witnessesJSON ) where
 import Synthesis.Collection.Front
 import Synthesis.Collection.Output.Induce (InduceConfig(..), InduceMode(..), induceOn)
-import Synthesis.Collection.Construct.Search (ConstructConfig(..), Schedule(..), constructOn)
+import Synthesis.Collection.Construct.Search (ConstructConfig(..), Schedule(..), constructOn, constructOff)
+import Synthesis.Collection.Construct.F1Search (F1Config(..), F1Mode(..), f1Off, f1ConstructCfg, f1FullCfg, f1TotalCostCfg, f1ReferentCfg)
 import Synthesis.Collection.Unified
 import ARC.StageAEvaluate (fullA)
 import ARC.StageBEvaluate (fullB)
@@ -120,7 +121,33 @@ namedConfigsD=
     ,("F0_NoSetObservation",e51full {construct=constructOn {ccConstructOnly=True,ccSetObservation=False}})
     ,("F0_NoSemanticDAG",e51full {construct=constructOn {ccConstructOnly=True,ccSemanticDAG=False}})
     ,("F0_IntegratedNoGroupPriority",e51full {construct=constructOn {ccSchedule=FairInterleave}})]
+  -- Stage F1 (fixed Shape algebra, typed Scene programs, one cost-ordered queue).
+  -- F1_Base is F0_Integrated in the same binary (F1 off).  F1_Shape adds only the
+  -- Shape-algebra sidecar (minimal ASTs of every input object; no program).  The
+  -- search configs run F1 after the F0 families fail and before E5 / old paths (a
+  -- train-exact F1 program wins).  F1_Construct: the basic language (Mono4, Rect
+  -- leaves, Union/Diff/Mul, minimal-AST subtrahend/minuend nodes, keep positions;
+  -- no activated features, no refinement).  F1_Full adds Mono8 + Diag, the
+  -- specially activated features (centre/max/adjacent coordinates, factor and
+  -- overlap nodes, projection alignment, on-demand non-minimal interpretation)
+  -- gated by type refinement.  The three ablations switch one mechanism of
+  -- F1_Full off.  *Only configs run the F1 search alone (no F0, E5 or old paths).
+  ++[("F1_Base",f0int)
+    ,("F1_Shape",f0int {construct=constructOn {ccF1=f1Off {fcMode=F1ShapeOnly,fcMono8=True}}})
+    ,("F1_Construct",f0int {construct=constructOn {ccF1=f1ConstructCfg}})
+    ,("F1_Full",f0int {construct=constructOn {ccF1=f1FullCfg}})
+    ,("F1_Full_NoMul",f0int {construct=constructOn {ccF1=f1FullCfg {fcMul=False}}})
+    ,("F1_Full_NoMono8",f0int {construct=constructOn {ccF1=f1FullCfg {fcMono8=False}}})
+    ,("F1_Full_NoRefinement",f0int {construct=constructOn {ccF1=f1FullCfg {fcRefinement=False}}})
+    ,("F1_FullOnly",e51full {construct=constructOff {ccF1=f1FullCfg {fcOnly=True}}})
+    ,("F1_TotalCostOnly",e51full {construct=constructOff {ccF1=f1TotalCostCfg}})
+    ,("F1_RelationalOnly",e51full {construct=constructOff {ccF1=f1ReferentCfg}})
+    ,("F1_ConstructOnly",e51full {construct=constructOff {ccF1=f1ConstructCfg {fcOnly=True}}})
+    ,("F1_FullOnly_NoMul",e51full {construct=constructOff {ccF1=f1FullCfg {fcOnly=True,fcMul=False}}})
+    ,("F1_FullOnly_NoMono8",e51full {construct=constructOff {ccF1=f1FullCfg {fcOnly=True,fcMono8=False}}})
+    ,("F1_FullOnly_NoRefinement",e51full {construct=constructOff {ccF1=f1FullCfg {fcOnly=True,fcRefinement=False}}})]
   where
+    f0int=e51full {construct=constructOn}
     e5on=bindOn {bcMapEnabled=True}
     e51on=e5on {bcStructuralHoles=True,bcJointReferents=True,bcStructuralPrior=True,bcMapSafePrune=True}
     e51full=e4base {outputBinding=e51on}

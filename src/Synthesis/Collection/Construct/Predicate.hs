@@ -35,7 +35,10 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.List (nub)
 
-data Pred = PAll | IsHollow | IsHollowRectangle | IsSolidRectangle | ColourIs Int | ColourIsNot Int | TouchesCanvasBorder | NotTouchesCanvasBorder | PAnd Pred Pred
+-- ModalColour / RarestColour (Stage F1): the object's colour is the strictly most / least frequent
+-- colour by pixel count over the objects of its scene; a tie makes the predicate false for every object.
+-- They are not part of the F0 base universe.
+data Pred = PAll | IsHollow | IsHollowRectangle | IsSolidRectangle | ColourIs Int | ColourIsNot Int | TouchesCanvasBorder | NotTouchesCanvasBorder | PAnd Pred Pred | ModalColour | RarestColour
   deriving (Eq,Ord,Show)
 
 -- ---------------------------------------------------------------- evaluation
@@ -52,7 +55,13 @@ evalPred sc p o=case p of
   TouchesCanvasBorder->touches
   NotTouchesCanvasBorder->not touches
   PAnd a b->evalPred sc a o && evalPred sc b o
+  ModalColour->uniqueExtreme maximum==Just (soColour o)
+  RarestColour->uniqueExtreme minimum==Just (soColour o)
   where
+    counts=M.fromListWith (+) [(soColour x,objArea x) | x<-sceneObjects sc]
+    uniqueExtreme f=case M.elems counts of
+      []->Nothing
+      ns->let m=f ns in case [c | (c,n)<-M.toList counts, n==m] of [c]->Just c; _->Nothing
     Dimensions w h=isCanvas sc
     Rect x0 y0 x1 y1=soBounds o
     touches=x0==0 || y0==0 || x1==w-1 || y1==h-1
@@ -64,10 +73,12 @@ predCost :: Pred -> Int
 predCost p=case p of
   PAll->0; IsHollow->1; IsSolidRectangle->1; TouchesCanvasBorder->1; NotTouchesCanvasBorder->1; IsHollowRectangle->2; ColourIs _->2; ColourIsNot _->2
   PAnd a b->1+predCost a+predCost b
+  ModalColour->2; RarestColour->2
 predText :: Pred -> String
 predText p=case p of
   PAll->"All"; IsHollow->"IsHollow"; IsHollowRectangle->"IsHollowRectangle"; IsSolidRectangle->"IsSolidRectangle"; ColourIs c->"ColourIs "++show c; ColourIsNot c->"ColourIsNot "++show c
   TouchesCanvasBorder->"TouchesCanvasBorder"; NotTouchesCanvasBorder->"NotTouchesCanvasBorder"; PAnd a b->"And("++predText a++", "++predText b++")"
+  ModalColour->"IsModalColour"; RarestColour->"IsRarestColour"
 predJSON :: Pred -> String
 predJSON p=case p of
   PAnd a b->jobj [("kind",jstr "And"),("left",predJSON a),("right",predJSON b)]

@@ -25,6 +25,7 @@
 | `stage_e5/` | [LATIS_STAGE_E5_REPORT.md](stage_e5/LATIS_STAGE_E5_REPORT.md) | `../docs/LATIS_STAGE_E5.md`、`../docs/audit/LATIS_STAGE_E5_AUDIT.md` |
 | `stage_e51/` | [LATIS_STAGE_E51_REPORT.md](stage_e51/LATIS_STAGE_E51_REPORT.md) | `../docs/LATIS_STAGE_E51.md`、`../docs/LATIS_STAGE_E51_AUDIT.md` |
 | `stage_f0/` | [LATIS_STAGE_F0_REPORT.md](stage_f0/LATIS_STAGE_F0_REPORT.md) | `../docs/LATIS_STAGE_F0.md`、`../docs/LATIS_STAGE_F0_AUDIT.md` |
+| `stage_f1/` | [LATIS_STAGE_F1_REPORT.md](stage_f1/LATIS_STAGE_F1_REPORT.md) | `../docs/LATIS_STAGE_F1.md`、`../docs/LATIS_STAGE_F1_AUDIT.md` |
 
 生成报告表格的脚本（`scripts/report_*.py`、`scripts/make_*_report.py`）输出到对应目录。
 

@@ -5,12 +5,13 @@
 module ARC.ContentFirstEvaluate
   ( frozenD, contentFirstOnly, contentFirstExplore, namedConfigsCF, configByNameCF, configNamesCF
   , contentFirstJSON, finalClassification, programSceneCF, programSpecsCF, planFromProgram, crossCaseOf
-  , configNamesE01, namedConfigsE01, namedConfigsE23, configNamesE23, namedConfigsE31, configNamesE31, namedConfigsE4, configNamesE4, namedConfigsE5, configNamesE5, regionJSONOf, outputSkeletonJSONOf, outputBindingJSONOf, constructJSONOf
+  , configNamesE01, namedConfigsE01, namedConfigsE23, configNamesE23, namedConfigsE31, configNamesE31, namedConfigsE4, configNamesE4, namedConfigsE5, configNamesE5, regionJSONOf, outputSkeletonJSONOf, outputBindingJSONOf, constructJSONOf, f1JSONOf
   ) where
 import Synthesis.Collection.Region.Search (regionSearchJSON)
 import Synthesis.Collection.Output.Induce (induceJSON)
 import Synthesis.Collection.Output.Binding (bindResultJSON)
 import Synthesis.Collection.Construct.Evidence (constructResultJSON)
+import Synthesis.Collection.Construct.F1Search (f1ResultJSON)
 import Synthesis.Collection.Region.Program (programJSON, runRegionProgram, regionExecJSON, RegionExec(..))
 import Synthesis.Collection.Region.Partition (defaultPartitionBudget)
 import Synthesis.Collection.Geometry.Features (CaseBinding(..), CrossCaseWitness, crossCaseWitness, crossCaseJSON, GeometryWitness(..), RegionProvenance(..))
@@ -86,6 +87,10 @@ outputBindingJSONOf g=jmaybe bindResultJSON (outputBindingRun g)
 -- Stage F0 construct-search record of one run (null when the path never opened); the witness chain reads the targets only for its exact flags.
 constructJSONOf :: [(Grid,Grid)] -> Graph -> String
 constructJSONOf pairs g=jmaybe (constructResultJSON pairs) (constructRun g)
+
+-- Stage F1 record of one run (null when the path never opened); the witness reads the targets only for its exact flags.
+f1JSONOf :: [(Grid,Grid)] -> Graph -> String
+f1JSONOf pairs g=jmaybe (f1ResultJSON pairs) (f1Run g)
 configNamesE31 :: [String]
 configNamesE31=["FrozenE01","E31_PatchedBaseline","E31_PrecheckOnly","E31_LazyMDLOnly","E31_Full","E31_FullNoMDL","E31_FullNoSafePrune","E31_FullSelectorPriority","E31_FullCostOrder"]
 

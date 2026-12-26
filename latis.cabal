@@ -28,6 +28,7 @@ library
     Synthesis.Collection.Region.ShapeMDL Synthesis.Collection.Region.MDLCache Synthesis.Collection.Region.Scene Synthesis.Collection.Region.Partition Synthesis.Collection.Region.Program Synthesis.Collection.Region.Search ARC.RegionMechanism
     Synthesis.Collection.Output.Template Synthesis.Collection.Output.Scene Synthesis.Collection.Output.Induce Synthesis.Collection.Output.StructuralHoles Synthesis.Collection.Output.InputCtx Synthesis.Collection.Output.Binding Synthesis.Collection.Output.MapConstruct ARC.OutputMechanism ARC.BindingMechanism
     Synthesis.Collection.Construct.Mask Synthesis.Collection.Construct.Types Synthesis.Collection.Construct.Scene Synthesis.Collection.Construct.Predicate Synthesis.Collection.Construct.Program Synthesis.Collection.Construct.Search Synthesis.Collection.Construct.Evidence ARC.ConstructMechanism
+    Synthesis.Collection.Construct.ShapeAlg Synthesis.Collection.Construct.F1Lang Synthesis.Collection.Construct.F1Constraint Synthesis.Collection.Construct.F1Search ARC.F1Mechanism
     ARC.TraceIO
     Synthesis.Triggered.Parallel
     ARC.TriggeredEvaluate ARC.TriggeredStress
@@ -105,6 +106,30 @@ test-suite construct-tests
   hs-source-dirs: test
   main-is: ConstructMain.hs
   build-depends: base, latis, containers, directory
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite f1-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: F1Main.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite f1-cost-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: F1CostMain.hs
+  build-depends: base, latis, containers
+  default-language: GHC2021
+  ghc-options: -Wall -O1
+
+test-suite f1-referent-tests
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: F1ReferentMain.hs
+  build-depends: base, latis, containers
   default-language: GHC2021
   ghc-options: -Wall -O1
 

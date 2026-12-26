@@ -181,7 +181,7 @@ runConfigured conf stageB stageC ms pairs=settle <$> timed ms (do
                       ,("object_count_exact",boolJSON (m "c_object_count_exact">0)),("object_transform_exact",boolJSON (m "c_object_transform_exact">0))] else [])
     ++[("stage_d",SD.stageDMetricsJSON g),("parameter_goals",SD.goalsJSON g),("execution_witnesses",SD.witnessesJSON pairs (F.program f))
        ,("content_first",CFE.contentFirstJSON pairs g (F.program f)),("region_search",CFE.regionJSONOf pairs g (F.program f)),("output_skeleton",CFE.outputSkeletonJSONOf g),("output_binding",CFE.outputBindingJSONOf g)
-       ,("construct",CFE.constructJSONOf pairs g)
+       ,("construct",CFE.constructJSONOf pairs g),("f1",CFE.f1JSONOf pairs g)
        ,("program_kind",jsonString (case F.program f of Nothing->"none"; Just p->if F.progConstruct p/=Nothing then maybe "construct" F.programKind (F.progConstruct p) else if F.progBound p/=Nothing then maybe "bound_output" F.boundProgramKind (F.progBound p) else if F.progRegion p/=Nothing then "region_program" else if F.progContentFirst p/=Nothing then "content_first_output_spec" else if F.progTransform p/=Nothing then "object_transform" else "ordered_sequence_body"))]++mem})
 runV04 :: Int -> [(Grid,Grid)] -> IO Outcome
 runV04 ms pairs=settle <$> timed ms (do

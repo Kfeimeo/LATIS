@@ -44,6 +44,7 @@ import Synthesis.Collection.Output.InputCtx (shortView)
 import Synthesis.Collection.Construct.Types
 import Synthesis.Collection.Construct.Scene
 import Synthesis.Collection.Construct.Predicate
+import Synthesis.Collection.Construct.F1Lang (F1Program, runF1Program, f1Text, f1JSON, f1Cost)
 import Synthesis.Collection.Diagnostics (jstr, jobj, jarr, jbool, jmaybe, stableHash)
 import qualified Data.Map as ML
 import qualified Data.Map.Strict as M
@@ -68,6 +69,8 @@ data AlignExpr = AlignMin deriving (Eq,Ord,Show)
 data Constructor
   = Pack { pSource :: SetExpr, pAxis :: AxisExpr, pOrder :: OrderExpr, pGap :: GapExpr, pAnchor :: AnchorExpr, pAlign :: AlignExpr, pCanvas :: CanvasExpr, pBg :: BgExpr }
   | Place { plSource :: RefExpr, plComponents :: [Component], plAnchor :: AnchorExpr, plCanvas :: CanvasExpr, plBg :: BgExpr }
+  -- Stage F1: a typed Scene program (Construct.F1Lang); executed by runF1Program
+  | SceneF1 { sfProgram :: F1Program }
   deriving (Eq,Ord,Show)
 data ConstructProgram = ConstructProgram { cpConstructor :: Constructor, cpId :: String, cpProvenance :: String } deriving (Eq,Ord,Show)
 mkConstructProgram :: String -> Constructor -> ConstructProgram
@@ -182,7 +185,9 @@ data Execution = Execution
   , exPlaced :: [Placed], exCanvas :: Dimensions, exBackground :: Int, exGrid :: Grid } deriving (Eq,Show)
 
 runConstructProgram :: ConstructProgram -> Grid -> Either String Grid
-runConstructProgram p g=either (Left . errorText) (Right . exGrid) (runConstruct p g)
+runConstructProgram p g=case cpConstructor p of
+  SceneF1 fp->runF1Program fp g
+  _->either (Left . errorText) (Right . exGrid) (runConstruct p g)
 
 runConstruct :: ConstructProgram -> Grid -> Either ConstructError Execution
 runConstruct=runConstructSeeded Nothing
@@ -215,6 +220,7 @@ runConstructEnv env prog=
       let (dx,dy)=(fst anchor-mx,snd anchor-my)
           placed=[Placed (soRef o) colour (S.map (\(Coord x y)->Coord (x+dx) (y+dy)) px) (mx+dx,my+dy) (soBounds o) name | (name,colour,px)<-parts]
       finish sc [o] Nothing [soRef o] anchor anchorW placed canvasE bgE
+    SceneF1 _->Left (NotImplemented "an F1 scene program has no F0 execution record; use runConstructProgram (runF1Program)")
   where
     anchorOf env e keep=case e of
       AnchorLiteral x y | x<0 || y<0->Left (LayoutError ("negative anchor "++show (x,y)))
@@ -257,9 +263,9 @@ renderViaTemplate dims bg placed=
 -- ---------------------------------------------------------------- kind / text / cost / JSON
 
 programKind :: ConstructProgram -> String
-programKind p=case cpConstructor p of Pack{}->"constructive_group_pack"; Place{}->"constructive_select_place"
+programKind p=case cpConstructor p of Pack{}->"constructive_group_pack"; Place{}->"constructive_select_place"; SceneF1{}->"constructive_f1_scene"
 programFamily :: ConstructProgram -> String
-programFamily p=case cpConstructor p of Pack{}->"GroupPreserve+Pack"; Place{}->"SelectUnique+Place"
+programFamily p=case cpConstructor p of Pack{}->"GroupPreserve+Pack"; Place{}->"SelectUnique+Place"; SceneF1{}->"F1Scene(Once|With|MapEach Paint)"
 
 setText :: SetExpr -> String
 setText (ExtractObjects v)="Objects@"++shortView v
@@ -275,6 +281,7 @@ programText :: ConstructProgram -> String
 programText p=case cpConstructor p of
   Pack src ax o (GapLiteral g) an AlignMin cv bg->"Pack("++setText src++", axis="++show ax++", order="++show o++", gap="++show g++", anchor="++anchorText an++", align=Min, canvas="++show cv++", bg="++bgT bg++")"
   Place r comps an cv bg->"Place("++refText r++", ["++intercalate "; " (map compText comps)++"], anchor="++anchorText an++", canvas="++show cv++", bg="++bgT bg++")"
+  SceneF1 fp->f1Text fp
   where bgT b=case b of BgLiteral c->show c; BgFromView->"FromView"
 
 -- Frozen integer costs (structure, never tuned per task):
@@ -285,6 +292,7 @@ programCostParts :: ConstructProgram -> [(String,Int)]
 programCostParts p=case cpConstructor p of
   Pack src ax _ _ an _ cv bg->[("constructor",3),("source",setCost src),("axis",case ax of UniqueDisjointProjectionAxis->2; _->1),("order",1),("gap",1),("anchor",anchorCost an),("canvas",canvasCost cv),("background",bgCost bg)]
   Place r comps an cv bg->[("constructor",3),("source",refCost r),("components",mapCost (MC.MapProgram (MC.AllObjects LegacyView) comps MC.CanvasAsInput MC.BgAsInput)-3),("anchor",anchorCost an),("canvas",canvasCost cv),("background",bgCost bg)]
+  SceneF1 fp->[("f1_program_shared",f1Cost fp)]
   where
     setCost (ExtractObjects _)=1
     setCost (FilterSet q s)=predCost q+setCost s
@@ -315,7 +323,8 @@ programJSON p=jobj ([("program",jstr "ConstructProgram"),("version",jstr constru
   ,("note",jstr "runConstructProgram :: ConstructProgram -> Grid -> Either String Grid; the AST holds literals and input-evaluated selectors/relations only")]
   ++case cpConstructor p of
     Pack src ax o (GapLiteral g) an AlignMin cv bg->[("constructor",jstr "Pack"),("source",setJSON src),("axis",jstr (show ax)),("order",jstr (show o)),("gap",show g),("anchor",anchorJSON an),("align",jstr "AlignMin"),("canvas",jstr (show cv)),("background",bgJ bg)]
-    Place r comps an cv bg->[("constructor",jstr "Place"),("source",refJSON r),("components",jarr (map compJSON comps)),("anchor",anchorJSON an),("canvas",jstr (show cv)),("background",bgJ bg)])
+    Place r comps an cv bg->[("constructor",jstr "Place"),("source",refJSON r),("components",jarr (map compJSON comps)),("anchor",anchorJSON an),("canvas",jstr (show cv)),("background",bgJ bg)]
+    SceneF1 fp->[("constructor",jstr "SceneF1"),("f1",f1JSON fp)])
   where bgJ b=case b of BgLiteral c->jobj [("kind",jstr "Literal"),("value",show c)]; BgFromView->jobj [("kind",jstr "FromView")]
 
 -- Witness chain of one execution: GroupObserved -> Selector -> Relation -> Order -> Placement -> Render.

@@ -44,6 +44,7 @@ import Synthesis.Collection.Construct.Scene
 import Synthesis.Collection.Construct.Predicate
 import Synthesis.Collection.Construct.Program
 import Synthesis.Collection.Diagnostics (timedForce)
+import Synthesis.Collection.Construct.F1Search (F1Config, f1Off)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.List (sortOn, nub, sort)
@@ -65,9 +66,10 @@ data ConstructConfig = ConstructConfig
   , ccAlternatives :: Int            -- train-exact programs recorded at most (cap)
   , ccAlternativeWindow :: Int       -- complete programs still executed after the first fit (alternatives are collected inside this window only)
   , ccPrioritySlice :: Int           -- percent of the budget the priority family may spend before the other family gets its turn
+  , ccF1 :: F1Config                 -- Stage F1 typed Scene search (runs after the F0 families fail; f1Off = F0 unchanged)
   } deriving (Eq,Show)
 constructOff, constructOn :: ConstructConfig
-constructOff=ConstructConfig False False False GroupFirst True True True 2000 20000 3 24 64 300 75
+constructOff=ConstructConfig False False False GroupFirst True True True 2000 20000 3 24 64 300 75 f1Off
 constructOn=constructOff {ccEnabled=True,ccPreferConstruct=True}
 
 data ConstructStatus = ConstructTrainExact | NoFitInBoundedGrammar | BudgetTruncated | NoLegalView | NotAttempted deriving (Eq,Show)

@@ -1,5 +1,7 @@
 # LATIS — Latent Task-Induced Synthesis
 
+新增 opt-in `F1_TotalCostOnly`：保留观察等价的构造解释，使用完整程序总成本及生成器下界搜索，分别报告训练精确、最优性与截断；支持输入可执行的显式差集/因子解释策略。设计、保证范围和验证入口见 [F1 总成本搜索](docs/LATIS_F1_TOTAL_COST.md)。既有 F1 配置保留为对照。
+
 Stage F0 把主线从“输出骨架 Hole 绑定输入标量”转到**直接归纳完整的构造式 `Scene -> Scene` 程序**（`Pack(Filter P, 关系轴, SortByMin, gap, anchor, canvas, bg)` 与 `Place(SelectUnique, E5 组件, …)`）：见 [设计](docs/LATIS_STAGE_F0.md)、[源码审计](docs/LATIS_STAGE_F0_AUDIT.md)和[实验报告](reports/stage_f0/LATIS_STAGE_F0_REPORT.md)。正式入口 `scripts/run_stage_f0.ps1`（机制 dev/eval 集、Quick40、regression26、配对 Full400、独立 Python 重放）。`MapEach+Construct`、`GroupPreserve+Transform`、`Compose` 与完整程序语义偏序在本轮明确为 NotImplemented。
 
 Stage E5.1 的结构化 Hole、联合输入绑定与 Map 必画像素剪枝见 [设计](docs/LATIS_STAGE_E51.md)、[源码审计](docs/LATIS_STAGE_E51_AUDIT.md)和[实验报告](reports/stage_e51/LATIS_STAGE_E51_REPORT.md)。正式运行入口为 `scripts/run_stage_e51.ps1`；默认包含 Full400 配对实验。真正增量 MinimalLift、惰性 Shape/Map 枚举尚未实现，报告保留这些限制及负结果。

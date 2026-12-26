@@ -53,6 +53,8 @@ import Synthesis.Collection.Construct.Search (ConstructConfig(..), constructOff,
 import qualified Synthesis.Collection.Construct.Search as CS
 import Synthesis.Collection.Construct.Program (ConstructProgram, runConstructProgram, programKind)
 import qualified Synthesis.Collection.Construct.Program as CP
+import Synthesis.Collection.Construct.F1Search (F1Result, F1Config(..), F1Mode(..), F1Status(..), searchF1, f1Metrics, f1StatusText)
+import qualified Synthesis.Collection.Construct.F1Search as F1S
 import Debug.Trace (traceEvent)
 import qualified Synthesis.Collection.Diagnostics as DG
 import qualified Data.Map.Strict as M
@@ -100,7 +102,9 @@ data Graph = Graph
   -- Stage E5 output-first binding (E4 skeleton bound to input-only expressions / one-layer Map); Nothing when the path never opened.
   , outputBindingRun :: Maybe BindResult
   -- Stage F0 constructive Scene -> Scene search (complete Select/Order/Pack or Select/Place programs); Nothing when the path never opened.
-  , constructRun :: Maybe ConstructResult } deriving (Eq,Show)
+  , constructRun :: Maybe ConstructResult
+  -- Stage F1 typed Scene search (or its Shape-algebra sidecar); Nothing when the path never opened.
+  , f1Run :: Maybe F1Result } deriving (Eq,Show)
 -- Stage C audit records: every training-exact object transformation (the
 -- selected one carries the relation witnesses) and the canonical Shape
 -- decomposition of every distinct object mask of the training scenes.
@@ -354,7 +358,7 @@ currentWork :: Search Int
 currentWork=gets (\s->metric "operator_applications" (stGraph s)+length (refinements (stGraph s)))
 
 seedGraph :: [(O.Scene,O.Scene)] -> Graph
-seedGraph pairs=Graph fs [] [] (M.fromList [(k,0) | k<-metricNames]) [] [] [] [] [] [] [] [] [] [] [] [] [] [] Nothing Nothing Nothing Nothing
+seedGraph pairs=Graph fs [] [] (M.fromList [(k,0) | k<-metricNames]) [] [] [] [] [] [] [] [] [] [] [] [] [] [] Nothing Nothing Nothing Nothing Nothing
   where fs=[Feature (SetT ExistsPlacedT) (map (show . count . objectSet . O.objects . side) pairs) (show origin)
               ["Objects(Scene)","existential size-index packaging"] Nothing 0 Unmatched
            | (origin,side)<-[(InputSet,fst),(OutputSet,snd)]]
@@ -482,6 +486,8 @@ frontSearch mode conf examples
       -- Stage F0: the constructive Scene -> Scene search runs FIRST with its own
       -- bounded program budget (frozen split: F0 never reads the wall clock; the
       -- E5 and old paths start afterwards with their unchanged budgets).
+      -- Stage F1 sidecar (Shape algebra only): minimal ASTs of every input object, no program
+      when (fcMode f1c==F1ShapeOnly) (() <$ f1Gate)
       f0First<-constructGate
       case f0First of
         Right p | ccPreferConstruct f0 || ccConstructOnly f0 -> do
@@ -495,24 +501,38 @@ frontSearch mode conf examples
           outputSkeletonSidecar f0First
           pure (either (\e->Left ("construct only: "++e)) Right f0First)
         _ -> do
-          e5First<-outputBindingGate
-          if bcOutputFirstOnly e5 && bcEnabled e5 then do
-              outputSkeletonSidecar e5First
-              pure (either (\e->Left ("output-first only: "++e)) Right e5First)
-            else do
-              legacy<-case sized of
-                Left err->pure (Left err)
-                Right ()->sizeFirstPaths
-              cfResult<-contentFirstGate sized legacy
-              oldFinal<-regionGate cfResult
-              -- an old train-exact program is preferred when both exist (the E5 program stays recorded as an alternative)
-              final<-case (oldFinal,e5First,f0First) of
-                (Right p,_,_)->pure (Right p)
-                (Left _,Right bp,_)->do traceMsg "old paths failed; the E5 bound output program is the solution"; inc "e5_selected_after_old_failure" 1; pure (Right bp)
-                (Left _,Left _,Right cp)->do traceMsg "old and E5 paths failed; the F0 construct program is the solution"; inc "f0_selected_after_old_failure" 1; pure (Right cp)
-                (Left err,Left e5err,Left f0err)->pure (Left (err++(if bcEnabled e5 then "; e5: "++e5err else "")++(if ccEnabled f0 then "; f0: "++f0err else "")))
-              outputSkeletonSidecar final
-              pure final
+          -- Stage F1: the typed Scene search runs when the F0 families found nothing,
+          -- before E5 / old paths (frozen policy: a train-exact F1 program is selected
+          -- and the later paths are not entered for this task; recorded, not hidden).
+          f1First<-if fcMode f1c==F1Search then f1Gate else pure (Left "F1 search disabled")
+          case f1First of
+            Right p -> do
+              inc "f1_old_paths_skipped" 1
+              traceMsg "F1 program selected; E5 and old paths not entered (frozen F1 policy)"
+              outputSkeletonSidecar (Right p)
+              pure (Right p)
+            _ | fcOnly f1c && fcMode f1c==F1Search -> do
+              outputSkeletonSidecar f1First
+              pure (either (\e->Left ("f1 only: "++e)) Right f1First)
+            _ -> do
+              e5First<-outputBindingGate
+              if bcOutputFirstOnly e5 && bcEnabled e5 then do
+                  outputSkeletonSidecar e5First
+                  pure (either (\e->Left ("output-first only: "++e)) Right e5First)
+                else do
+                  legacy<-case sized of
+                    Left err->pure (Left err)
+                    Right ()->sizeFirstPaths
+                  cfResult<-contentFirstGate sized legacy
+                  oldFinal<-regionGate cfResult
+                  -- an old train-exact program is preferred when both exist (the E5 program stays recorded as an alternative)
+                  final<-case (oldFinal,e5First,f0First) of
+                    (Right p,_,_)->pure (Right p)
+                    (Left _,Right bp,_)->do traceMsg "old paths failed; the E5 bound output program is the solution"; inc "e5_selected_after_old_failure" 1; pure (Right bp)
+                    (Left _,Left _,Right cp)->do traceMsg "old and E5 paths failed; the F0 construct program is the solution"; inc "f0_selected_after_old_failure" 1; pure (Right cp)
+                    (Left err,Left e5err,Left f0err)->pure (Left (err++(if bcEnabled e5 then "; e5: "++e5err else "")++(if ccEnabled f0 then "; f0: "++f0err else "")))
+                  outputSkeletonSidecar final
+                  pure final
 
     -- Stage F0 constructive search: complete Select/Order/Pack or SelectUnique/Place
     -- programs induced jointly from the training inputs and outputs; the frozen
@@ -547,6 +567,39 @@ frontSearch mode conf examples
               traceMsg ("ConstructProgram selected: "++CP.programText cp++" (cost "++show (CP.programCost cp)++")")
               if all (\(x,y)->runProgram p x==Right y) examples then pure (Right p) else pure (Left "construct program diverged on re-execution")
             _->pure (Left (statusTextF0 (CS.crStatus res)++": "++CS.crReason res))
+
+    -- Stage F1 typed Scene search (Construct.F1Search): one cost-ordered queue over
+    -- typed Scene programs; the frozen program reads ONE input grid.  Work unit:
+    -- (checked candidates + verifications) x cases.
+    f1c=ccF1 f0
+    f1Gate :: Search (Either String Program)
+    f1Gate
+      | fcMode f1c==F1Off = pure (Left "F1 disabled")
+      | otherwise = do
+          emit [("scope",DG.jstr "F1Search"),("branch_id",DG.jstr "f1_search"),("parent_id",DG.jstr "task"),("event",DG.jstr "entered"),("trigger",DG.jstr (if fcMode f1c==F1ShapeOnly then "shape_sidecar" else if fcOnly f1c then "f1_only" else "after_f0_families"))]
+          startWork<-currentWork
+          let res=searchF1 f1c examples
+              work=(F1S.frChecks res+F1S.frVerifications res)*length examples
+          mapM_ (uncurry inc) (f1Metrics res)
+          inc "operator_applications" work
+          onGraph (\g->g {f1Run=Just res})
+          traceMsg ("F1: "++f1StatusText (F1S.frStatus res)++"; "++F1S.frReason res)
+          emit [("scope",DG.jstr "F1Search"),("branch_id",DG.jstr "f1_search"),("parent_id",DG.jstr "task"),("event",DG.jstr "completed"),("status",DG.jstr (f1StatusText (F1S.frStatus res))),("prediction_ready",DG.jbool (F1S.frStatus res==F1TrainExact))
+               ,("checks",show (F1S.frChecks res)),("verifications",show (F1S.frVerifications res)),("stop_reason",DG.jstr (case F1S.frStatus res of F1TrainExact->"FoundFit"; F1Truncated->"BudgetCut"; _->"NoFitYet"))
+               ,("exhaustiveness",DG.jstr (case F1S.frStatus res of F1Truncated->"ProvenNotExhausted"; F1NoFit->"ProvenExhausted"; _->"Unknown")),("exhaustiveness_scope",DG.jstr "the bounded F1 grammar: legal views, scopes <= max_scopes, typed atoms, shape cost <= max_shape_cost, one Paint layer")]
+          case (F1S.frStatus res,F1S.frProgram res) of
+            (F1TrainExact,Just fp)->do
+              let cp=CP.mkConstructProgram "F1 typed Scene search; input only" (CP.SceneF1 fp)
+                  p=(mkProgram (Inline (Definition scanKey (Body (Lit 0,Lit 0) (Lit 0,Lit 0)) True)) M.empty M.empty) {progConstruct=Just cp,progSize=Nothing}
+              setMetric "first_solution_work" (startWork+maybe (F1S.frChecks res) (+1) (F1S.frFirstFitCheck res)*length examples)
+              let nodes=[RNode (tag c++"f1-program") "F1Program" [PConcept (CP.programText cp)] ["kind:"++programKind cp] "realization" | c<-cases]
+              addNodes nodes
+              mapM_ (addResult . rnId) nodes
+              addFeature (Feature (ConceptT (SetT ExistsPlacedT)) (map (const "f1") cases) ("F1Program: "++CP.programText cp)
+                ["typed scope -> shape algebra over typed atoms -> position -> paint -> render","whole-grid exact on every training case"] (Just NeedConstruct) (maybe 0 id (F1S.frCost res)) Frozen)
+              traceMsg ("F1Program selected: "++CP.programText cp++" (C(H) "++maybe "?" show (F1S.frCost res)++")")
+              if all (\(x,y)->runProgram p x==Right y) examples then pure (Right p) else pure (Left "F1 program diverged on re-execution")
+            _->pure (Left (f1StatusText (F1S.frStatus res)++": "++F1S.frReason res))
 
     -- Stage E5 output-first binding: induce the E4 skeleton once (the E4
     -- sidecar reuses the record), bind every independent hole to an
